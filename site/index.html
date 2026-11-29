@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Explore and compare web development agent evaluation runs.">
+  <title>Webdev Runs Report</title>
+  <link rel="stylesheet" href="report.css">
+  <script src="runs.js" defer></script>
+  <script src="report.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="wordmark" href="./index.html">Webdev Runs Report</a>
+    <nav aria-label="Report"><a id="explore-link" href="./index.html">Explore</a><a id="compare-link" href="?view=compare">Compare</a></nav>
+  </header>
+  <main id="main">
+    <section class="hero" id="report-hero" aria-labelledby="page-title">
+      <img src="evaluation-robots-hero.png" alt="Two vintage toy robots in a boxing ring, wired to a mini PC with an external GPU and a compact silver desktop">
+      <div class="hero-copy">
+        <h1 id="page-title">Evaluation <br>runs</h1>
+        <p>Explore what each agent built, how long it took, and how you rated it.</p>
+      </div>
+    </section>
+    <section class="content" id="view" aria-label="Runs"></section>
+  </main>
+</body>
+</html>
