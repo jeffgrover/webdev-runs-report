@@ -1,0 +1,44 @@
+{
+  "agent": "pi",
+  "context_length": 131072,
+  "duration_s": 8129.587,
+  "finished_at": "2026-11-28T01:31:44",
+  "has_index": true,
+  "id": "legacy-9ae88b4c8ca04baf64d2f070dab65316e7dd565dc0d170242b0e56b4c6a9defc",
+  "model": "inkling-2-mini-iq4-nl",
+  "model_family": null,
+  "model_variant": null,
+  "prompt_file": "simple_office_prompt.md",
+  "prompt_sha256": null,
+  "provider": "llama-swap",
+  "quantization": null,
+  "schema_version": 1,
+  "started_at": "2026-11-27T23:16:15",
+  "status": "done",
+  "stop_reason": null,
+  "telemetry": {
+    "total_input_tokens": 287807,
+    "total_output_tokens": 187752,
+    "turn_history": [
+      {
+        "gen_tok_per_s": 28.19,
+        "ok": true,
+        "output_tokens": 82,
+        "pp_elapsed_s": 0.477,
+        "pp_tok_per_s": 225.69,
+        "prompt_tokens": 74628,
+        "turn": 18
+      },
+      {
+        "gen_tok_per_s": 28.87,
+        "ok": true,
+        "output_tokens": 866,
+        "pp_elapsed_s": 1.123,
+        "pp_tok_per_s": 710.39,
+        "prompt_tokens": 59786,
+        "turn": 72
+      }
+    ],
+    "turns": 121
+  }
+}

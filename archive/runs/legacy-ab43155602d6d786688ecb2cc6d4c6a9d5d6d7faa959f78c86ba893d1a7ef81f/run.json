@@ -1,0 +1,25 @@
+{
+  "agent": "pi",
+  "context_length": 65536,
+  "duration_s": 1874.619,
+  "finished_at": "2026-11-29T15:23:35",
+  "has_index": false,
+  "id": "legacy-ab43155602d6d786688ecb2cc6d4c6a9d5d6d7faa959f78c86ba893d1a7ef81f",
+  "model": "agents-a1",
+  "model_family": null,
+  "model_variant": null,
+  "prompt_file": "simple_office_prompt.md",
+  "prompt_sha256": null,
+  "provider": "llama-swap",
+  "quantization": null,
+  "schema_version": 1,
+  "started_at": "2026-11-29T14:52:20",
+  "status": "done",
+  "stop_reason": null,
+  "telemetry": {
+    "total_input_tokens": 463990,
+    "total_output_tokens": 125841,
+    "turn_history": [],
+    "turns": 216
+  }
+}
