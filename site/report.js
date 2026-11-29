@@ -364,7 +364,10 @@ function showDetails(run) {
   const layout = element("div", "detail-layout");
   const overview = element("section", "flow");
   const tracking = element("section", "flow");
-  overview.append(preview(run), statusLabel(run), facts([
+  const capture = element("figure", "run-capture");
+  capture.append(preview(run));
+  if (run.thumbnail) capture.append(element("figcaption", "caption", "Offline browser capture"));
+  overview.append(capture, statusLabel(run), facts([
     ["Started", formattedDate(run.started_at)], ["Finished", formattedDate(run.finished_at)],
     ["Wall time", formattedTime(run.duration_s)], ["Model family", run.model_family || run.model],
     ["Variant", modelVariant(run)], ["Context", run.context_length == null ? null : number.format(run.context_length)],

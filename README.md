@@ -20,4 +20,4 @@ Open a run, expand **Write a human review**, score all four criteria, and downlo
 
 The evaluator's **Sync report** imports finalized runs. With no Git origin, it fast-forwards a clean local `main`. With an origin, it first fetches `origin/main` and stages new exports on the local `report-import` branch. **Sync & push** publishes those exports to `origin/main` when the remote permits it. Reviews and site changes can be committed through the report repository's normal Git workflow.
 
-An artifact is complete when the evaluator finished and found `workspace/index.html`. The screenshot is a browser snapshot. Human reviews can assess functionality and stability. Older runs may have an unknown prompt revision, missing thumbnails, or incomplete turn telemetry.
+An artifact is complete when the evaluator finished and found `workspace/index.html`. Screenshots show what an offline browser loaded, including missing content when a page relies on external scripts. Human reviews can assess functionality and stability. Older runs may have an unknown prompt revision, missing thumbnails, or incomplete turn telemetry.
