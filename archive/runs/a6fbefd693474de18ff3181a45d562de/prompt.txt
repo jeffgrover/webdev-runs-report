@@ -1,0 +1,30 @@
+# Office Building Simulation — One-Shot Prompt
+
+Use the agentic coding tools available to you to write files that implement
+an animated 3D simulation of a multi-floor office building and its inhabitants
+running entirely in the browser with no build process.
+The page must work when opened directly from a `file://` URL: use classic
+scripts, not ES modules, imports, import maps, or `fetch()` to load code.
+
+Make the indoor and outdoor environments beautiful and realistic, and
+make the office interactions, elevator and worker behavior realistic
+and high-fidelity representations of real-world office dynamics.
+
+## Verification (Required)
+
+After writing your files, use the **Chrome DevTools MCP** tools available to you
+to verify the simulation in a real browser before finishing:
+
+1. Open the page you created via its `file://` URL (for example,
+   `file://<current_working_directory>/index.html`).
+2. Inspect the browser console and uncaught errors to confirm there are zero
+   JavaScript syntax errors, runtime errors, or failed resource loads.
+3. Inspect the live page (DOM snapshot, script evaluation, and/or screenshot)
+   across several seconds of animation to verify that:
+   - The multi-floor 3D office building, indoor/outdoor environments, and canvas
+     or 3D scene render visibly with non-zero dimensions.
+   - Workers and elevators actively animate and interact over time without
+     freezing or throwing runtime exceptions.
+4. If anything fails or looks broken, edit the files on disk (do not just print
+   fixes in your response) and re-verify in Chrome DevTools MCP until everything
+   works with zero console errors.
