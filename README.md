@@ -2,13 +2,15 @@
 
 A static browser for the run archive exported by `webdev-llm-eval`. The report source and archive share this repository. The generated `dist/` directory can be opened from disk or served by any static host.
 
+[View the live Webdev Runs Report →](https://jeffgrover.github.io/webdev-runs-report/)
+
 ## Build and browse
 
 Run `python3 report.py build` and open `dist/index.html`. Explore by prompt revision, agent, model, variant, provider, and outcome. Select two runs to compare them. The URL preserves filters and the selected runs.
 
 ## GitHub Pages
 
-The `Deploy report to GitHub Pages` workflow builds `dist/` from the committed run archive and publishes it on pushes to `main`. It can also be started manually from the repository's Actions tab. In repository Settings → Pages, set **Source** to **GitHub Actions**. The deployed site URL appears in the Pages settings and in the deployment workflow run.
+GitHub Pages publishes the live report at [jeffgrover.github.io/webdev-runs-report](https://jeffgrover.github.io/webdev-runs-report/). The `Deploy report to GitHub Pages` workflow in `.github/workflows/pages.yml` runs whenever a change is pushed to `main`. It checks out the committed report code and run archive, runs `python3 report.py build` to generate `dist/`, uploads that directory as a Pages artifact, then deploys the artifact. The generated directory stays out of Git; each deployment rebuilds it from the latest committed archive, reviews, and site assets. You can also start the workflow manually from the repository's Actions tab. For the initial Pages setup, choose **GitHub Actions** under repository Settings → Pages → **Source**. GitHub shows the deployed URL in Pages settings and in the deployment workflow run.
 
 `python3 report.py build --ref report-import` previews a pending import when the evaluator has fetched a configured origin but has yet to push the imported runs. The build reads reviews from the selected ref along with its run records.
 
