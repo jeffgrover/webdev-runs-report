@@ -14,6 +14,7 @@ import tarfile
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
 RUN_ID = re.compile(r"(?:[0-9a-f]{32}|legacy-[0-9a-f]{64})\Z")
@@ -61,13 +62,23 @@ def import_review(source: Path) -> None:
         raise ValueError("Review file exceeds 32 KiB")
     review = checked_review(json.loads(source.read_text(encoding="utf-8")))
     run_id = review["run_id"]
-    if not (ROOT / "archive" / "runs" / run_id / "run.json").is_file():
+    archive = ROOT / "archive"
+    run_folder = archive / "runs" / run_id
+    run_record = run_folder / "run.json"
+    if any(path.is_symlink() for path in (archive, archive / "runs", run_folder, run_record)):
+        raise ValueError("The run archive contains a symlink at the review path")
+    if not run_record.is_file():
         raise ValueError("This review refers to a run absent from the checked-out archive")
     content = (json_text(review) + "\n").encode()
     digest = hashlib.sha256(content).hexdigest()
-    folder = ROOT / "archive" / "reviews" / run_id
+    review_root = archive / "reviews"
+    folder = review_root / run_id
+    if any(path.is_symlink() for path in (review_root, folder)):
+        raise ValueError("The review archive contains a symlink at the destination path")
     folder.mkdir(exist_ok=True, parents=True)
     path = folder / f"{digest}.json"
+    if path.is_symlink():
+        raise ValueError("The review archive contains a symlink at the destination file")
     try:
         with path.open("xb") as handle:
             handle.write(content)
@@ -98,8 +109,43 @@ def committed_files(ref: str):
 
 
 def _model_metadata(run: dict, catalog: dict) -> dict:
-    entry = catalog.get(run.get("provider"), {}).get(run.get("model"), {})
-    return {key: run.get(key) or entry.get(key) for key in ("model_family", "model_variant", "quantization", "hardware")}
+    provider_models = catalog.get(run.get("provider"), {})
+    entry = provider_models.get(run.get("model"), {}) if isinstance(provider_models, dict) else {}
+    if not isinstance(entry, dict):
+        entry = {}
+    recorded = run.get("benchmark") if isinstance(run.get("benchmark"), dict) else {}
+    benchmark_keys = (
+        "parameter_count", "parameter_source", "active_parameter_count", "runtime", "gpu_offload",
+        "kv_cache", "provider_context_length", "load_state", "hardware",
+    )
+    benchmark = {key: entry[key] for key in benchmark_keys if key in entry}
+    benchmark.update(recorded)
+    count, source = benchmark.get("parameter_count"), benchmark.get("parameter_source")
+    source_is_valid = False
+    if type(count) is int and 0 < count < 2**53 and isinstance(source, str) and source.isascii() and source.isprintable():
+        try:
+            parsed = urlsplit(source)
+            source_is_valid = parsed.scheme == "https" and parsed.hostname is not None and not parsed.username and not parsed.password and not parsed.query
+        except ValueError:
+            pass
+    if not source_is_valid:
+        for key in ("parameter_count", "parameter_source", "active_parameter_count"):
+            benchmark.pop(key, None)
+    else:
+        active = benchmark.get("active_parameter_count")
+        if type(active) is not int or not 0 < active <= count:
+            benchmark.pop("active_parameter_count", None)
+    context = benchmark.get("provider_context_length")
+    if type(context) is not int or not 0 < context < 2**53:
+        benchmark.pop("provider_context_length", None)
+    fields = {
+        key: run.get(key) or entry.get(key) or recorded.get(key)
+        for key in ("model_family", "model_variant", "quantization")
+    }
+    fields["hardware"] = benchmark.get("hardware") or run.get("hardware") or entry.get("hardware")
+    if benchmark:
+        fields["benchmark"] = benchmark
+    return fields
 
 
 def build(output: Path, ref: str | None) -> None:
@@ -112,7 +158,7 @@ def build(output: Path, ref: str | None) -> None:
         if len(parts) != 3 or not RUN_ID.fullmatch(parts[1]):
             continue
         kind, run_id, name = parts
-        if kind == "runs" and name in ("run.json", "thumbnail.png", "prompt.txt", "transcript.txt"):
+        if kind == "runs" and name in ("run.json", "thumbnail.png", "prompt.txt", "transcript.txt", "transcript.raw.txt"):
             payloads.setdefault(run_id, {})[name] = content
         elif kind == "reviews" and name.endswith(".json"):
             review = checked_review(json.loads(content))
@@ -146,10 +192,18 @@ def build(output: Path, ref: str | None) -> None:
             if summary["thumbnail"]:
                 (site / "runs" / f"{run_id}.png").write_bytes(files_for_run["thumbnail.png"])
             summaries.append(summary)
+            transcript_file = files_for_run.get("transcript.txt")
+            transcript_label = None
+            if transcript_file is None:
+                transcript_file = files_for_run.get("transcript.raw.txt")
+                transcript_label = "Transcript (raw)" if transcript_file is not None else None
+            else:
+                transcript_label = "Transcript (reviewed)"
             details = {
                 "telemetry": record.get("telemetry", {}), "reviews": rating_list,
                 "prompt": files_for_run["prompt.txt"].decode() if "prompt.txt" in files_for_run else None,
-                "transcript": files_for_run["transcript.txt"].decode() if "transcript.txt" in files_for_run else None,
+                "transcript": transcript_file.decode() if transcript_file is not None else None,
+                "transcript_label": transcript_label,
             }
             detail_script = f"window.reportDetails[{json_text(run_id)}] = {json_text(details)};\n"
             (site / "runs" / f"{run_id}.js").write_text(detail_script, encoding="utf-8")

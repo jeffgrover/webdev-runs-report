@@ -1,1 +1,26 @@
-{}
+{
+  "llama-swap": {
+    "caveling-2-mini-nvfp4": {
+      "active_parameter_count": 3400000000,
+      "model_family": "Inkling 2 Mini",
+      "model_variant": "Caveling 2 Mini",
+      "parameter_count": 26400000000,
+      "parameter_source": "https://huggingface.co/caveman-so/caveling-2-mini",
+      "quantization": "NVFP4"
+    },
+    "inkling-2-mini-iq4-nl": {
+      "active_parameter_count": 3400000000,
+      "model_family": "Inkling 2 Mini",
+      "model_variant": "Inkling Base",
+      "parameter_count": 26400000000,
+      "parameter_source": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
+      "quantization": "IQ4_NL"
+    },
+    "swift-1.5-27b": {
+      "model_family": "Qwen3.8",
+      "model_variant": "Swift 1.5",
+      "parameter_count": 27000000000,
+      "parameter_source": "https://huggingface.co/ukisai/Swift-1.5-Qwen3.8-27B-GGUF"
+    }
+  }
+}

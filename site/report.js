@@ -5,8 +5,10 @@ const byId = new Map(runs.map(run => [run.id, run]));
 const params = new URLSearchParams(location.search);
 const view = document.getElementById("view");
 const hero = document.getElementById("report-hero");
+const wordmark = document.querySelector(".wordmark");
 const exploreLink = document.getElementById("explore-link");
 const compareLink = document.getElementById("compare-link");
+const efficiencyLink = document.getElementById("efficiency-link");
 const criteria = {
   requirements: "Prompt fulfillment", behavior: "Functional behavior", appearance: "Visual quality", stability: "Stability",
 };
@@ -38,8 +40,10 @@ function route(changes) {
 }
 
 function updateNavigation() {
+  wordmark.href = route({});
   exploreLink.href = route({});
   compareLink.href = route({view: "compare"});
+  efficiencyLink.href = route({view: "efficiency"});
   compareLink.textContent = selection.size ? `Compare (${selection.size})` : "Compare";
 }
 
@@ -63,7 +67,7 @@ function formattedDate(value) {
 }
 
 function scoreLabel(run) {
-  return run.score === null ? "Unrated" : `${run.score.toFixed(1)} / 5`;
+  return run.score === null ? "No reviews yet" : `${run.score.toFixed(1)} / 5`;
 }
 
 function outcome(run) {
@@ -261,7 +265,8 @@ function comparison() {
     article.append(title, preview(run), facts([
       ["Prompt", promptLabel(run)], ["Agent", run.agent], ["Provider", run.provider], ["Variant", modelVariant(run)],
       ["Outcome", outcome(run)], ["Elapsed", formattedTime(run.duration_s)], ["Human rating", scoreLabel(run)],
-      ["Context", run.context_length == null ? null : number.format(run.context_length)],
+      ["Agent context", run.context_length == null ? null : number.format(run.context_length)],
+      ...benchmarkFacts(run), ...memoryPeaks(run),
     ]));
     grid.append(article);
   }
@@ -278,7 +283,10 @@ function renderTurns(box, telemetry) {
     ["Output tokens", telemetry.total_output_tokens == null ? null : number.format(telemetry.total_output_tokens)],
   ]));
   if (!observations.length) {
-    box.append(element("p", "caption", "Per-turn data is unavailable."));
+    const message = Number.isSafeInteger(telemetry.turns) && telemetry.turns > 0
+      ? `Per-turn data is unavailable (${number.format(telemetry.turns)} requests counted, 0 turn samples saved).`
+      : "Per-turn data is unavailable.";
+    box.append(element("p", "caption", message));
     return;
   }
   const ns = "http://www.w3.org/2000/svg";
@@ -290,22 +298,34 @@ function renderTurns(box, telemetry) {
   const turns = Math.max(1, telemetry.turns || 0, ...observations.map(turn => turn.turn));
   const peak = Math.max(1, ...observations.map(turn => turn.output_tokens));
   for (const turn of observations) {
+    const incomplete = turn.complete === false;
     const point = document.createElementNS(ns, "circle");
     point.setAttribute("cx", 5 + 490 * (turn.turn - 1) / Math.max(1, turns - 1));
     point.setAttribute("cy", 97 - 90 * turn.output_tokens / peak);
     point.setAttribute("r", "2.7");
-    point.setAttribute("fill", "currentColor");
+    point.setAttribute("fill", incomplete ? "#a85b00" : "currentColor");
     const label = document.createElementNS(ns, "title");
-    label.textContent = `Turn ${turn.turn}: ${number.format(turn.output_tokens)} output tokens`;
+    const reason = turn.end_reason ? ` · ${turn.end_reason.replaceAll("_", " ")}` : "";
+    label.textContent = `${incomplete ? "Partial turn" : "Turn"} ${turn.turn}: ${number.format(turn.output_tokens)} output tokens${reason}`;
     point.append(label);
     chart.append(point);
   }
   box.append(chart, element("p", "caption", `Output tokens per turn · ${observations.length} of ${turns} turns recorded`));
+  const incompleteCount = observations.filter(turn => turn.complete === false).length;
+  if (incompleteCount) {
+    box.append(element("p", "caption", `${incompleteCount} turn sample${incompleteCount === 1 ? " is" : "s are"} incomplete; plotted output counts may be partial.`));
+  }
 }
 
 function reviewForm(run) {
   const container = element("details");
   container.append(element("summary", "", "Write a human review"));
+  const preview = localPreviewFrame(run);
+  if (preview) {
+    const previewBlock = element("div", "review-preview-block");
+    previewBlock.append(element("h3", "", "Rendered entry page"), preview);
+    container.append(previewBlock);
+  }
   const form = element("form", "review-form");
   form.append(element("p", "caption", "Scores range from 1 (missing or broken) to 5 (fully meets expectations). Use 3 for an adequate result with clear shortcomings."));
   const reviewerLabel = element("label", "form-field", "Reviewer");
@@ -329,11 +349,13 @@ function reviewForm(run) {
   note.rows = 4;
   note.maxLength = 4000;
   noteLabel.append(note);
-  const button = element("button", "button", "Download review");
+  const button = element("button", "button", "Save review locally");
   button.type = "submit";
-  const help = element("p", "caption", "Import the downloaded file with python3 report.py import-review <file>, then rebuild the report.");
-  form.append(fields, noteLabel, button, help);
-  form.addEventListener("submit", event => {
+  const help = element("p", "caption", "This review is saved to the local report archive.");
+  const status = element("p", "caption review-status");
+  status.setAttribute("role", "status");
+  form.append(fields, noteLabel, button, help, status);
+  form.addEventListener("submit", async event => {
     event.preventDefault();
     const name = reviewer.value.trim();
     if (!name) {
@@ -345,17 +367,42 @@ function reviewForm(run) {
       rubric_version: 1, run_id: run.id, reviewer: name, created_at: new Date().toISOString(), note: note.value.trim(),
       scores: Object.fromEntries([...scores].map(([key, input]) => [key, Number(input.value)])),
     };
-    const file = new Blob([JSON.stringify(review, null, 2)], {type: "application/json"});
-    const url = URL.createObjectURL(file);
-    const download = link("Download", url);
-    download.download = `review-${run.id}.json`;
-    form.append(download);
-    download.click();
-    download.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    button.disabled = true;
+    status.textContent = "Saving review…";
+    status.removeAttribute("data-error");
+    try {
+      const response = await fetch(window.reportReviewEndpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Review-Token": params.get("review_token") || "",
+        },
+        body: JSON.stringify(review),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not save the review.");
+      status.textContent = "Review saved. Refreshing…";
+      setTimeout(() => location.reload(), 300);
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : "Could not save the review.";
+      status.dataset.error = "true";
+      button.disabled = false;
+    }
   });
   container.append(form);
   return container;
+}
+
+function localPreviewFrame(run) {
+  const endpoint = window.reportPreviewEndpoints?.[run.id];
+  if (!endpoint || !run.has_index) return null;
+  const frame = element("iframe", "review-preview");
+  frame.title = `Rendered entry page for ${show(run.model)}`;
+  frame.loading = "lazy";
+  frame.referrerPolicy = "same-origin";
+  frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
+  frame.src = `${endpoint}/`;
+  return frame;
 }
 
 function showDetails(run) {
@@ -370,17 +417,20 @@ function showDetails(run) {
   overview.append(capture, statusLabel(run), facts([
     ["Started", formattedDate(run.started_at)], ["Finished", formattedDate(run.finished_at)],
     ["Wall time", formattedTime(run.duration_s)], ["Model family", run.model_family || run.model],
-    ["Variant", modelVariant(run)], ["Context", run.context_length == null ? null : number.format(run.context_length)],
+    ["Variant", modelVariant(run)], ["Agent context", run.context_length == null ? null : number.format(run.context_length)],
+    ...benchmarkFacts(run),
   ]));
+  const citation = validParameterSource(run);
+  if (citation) overview.append(link("Model parameter source", citation));
   if (run.stop_reason) overview.append(element("p", "caption", `Stop reason: ${run.stop_reason.replaceAll("_", " ")}`));
   const telemetry = element("section");
   const telemetryBody = element("div");
   telemetry.append(element("h2", "", "Telemetry"), telemetryBody);
   const ratings = element("section", "detail-block");
-  ratings.append(element("h2", "", "Human ratings"), element("p", "muted", run.review_count ? `${scoreLabel(run)} · ${run.review_count} reviewer${run.review_count === 1 ? "" : "s"}` : "Unrated"));
+  ratings.append(element("h2", "", "Human ratings"), element("p", "muted", run.review_count ? `${scoreLabel(run)} · ${run.review_count} reviewer${run.review_count === 1 ? "" : "s"}` : "No reviews yet"));
   const artifacts = element("section", "detail-block");
   artifacts.append(element("h2", "", "Artifacts"));
-  tracking.append(telemetry, ratings);
+  tracking.append(telemetry, memoryDetails(run), ratings);
   layout.append(overview, tracking);
   view.append(layout, artifacts);
 
@@ -400,8 +450,8 @@ function showDetails(run) {
       if (review.note) article.append(element("p", "review-note", review.note));
       ratings.append(article);
     }
-    ratings.append(reviewForm(run));
-    for (const [label, text] of [["Prompt", data.prompt], ["Transcript", data.transcript]]) {
+    if (window.reportReviewEndpoint) ratings.append(reviewForm(run));
+    for (const [label, text] of [["Prompt", data.prompt], [data.transcript_label || "Transcript", data.transcript]]) {
       const section = element("details");
       section.append(element("summary", "", label));
       section.append(text === null ? element("p", "muted", "Unavailable in this report.") : element("pre", "", text));
@@ -422,6 +472,9 @@ if (!Array.isArray(window.reportRuns)) {
 } else if (params.get("view") === "compare") {
   hero.hidden = true;
   comparison();
+} else if (params.get("view") === "efficiency") {
+  hero.hidden = true;
+  efficiency();
 } else {
   explore();
 }
