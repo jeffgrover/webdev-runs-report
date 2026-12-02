@@ -6,6 +6,10 @@ A static browser for the run archive exported by `webdev-llm-eval`. The report s
 
 Run `python3 report.py build` and open `dist/index.html`. Explore by prompt revision, agent, model, variant, provider, and outcome. Select two runs to compare them. The URL preserves filters and the selected runs.
 
+## GitHub Pages
+
+The `Deploy report to GitHub Pages` workflow builds `dist/` from the committed run archive and publishes it on pushes to `main`. It can also be started manually from the repository's Actions tab. In repository Settings → Pages, set **Source** to **GitHub Actions**. The deployed site URL appears in the Pages settings and in the deployment workflow run.
+
 `python3 report.py build --ref report-import` previews a pending import when the evaluator has fetched a configured origin but has yet to push the imported runs. The build reads reviews from the selected ref along with its run records.
 
 ## Reviews
