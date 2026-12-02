@@ -1,0 +1,68 @@
+{
+  "agent": "pi",
+  "benchmark": {
+    "load_state": "unknown",
+    "provider_context_length": 131072
+  },
+  "context_length": 131072,
+  "duration_s": 815.603,
+  "finished_at": "2026-12-02T17:46:18+00:00",
+  "has_index": true,
+  "id": "a6fbefd693474de18ff3181a45d562de",
+  "memory": {
+    "host_arch": "x86_64",
+    "host_os": "Linux",
+    "interval_s": 1.5,
+    "method": "host_sampled_used_v1",
+    "pools": {
+      "integrated_gpu": {
+        "baseline_used_gib": 0.6374,
+        "capacity_gib": 2.0,
+        "device_count": 1,
+        "peak_used_gib": 0.6491,
+        "sources": [
+          "linux_drm"
+        ],
+        "workload_samples": 544
+      },
+      "ram": {
+        "baseline_used_gib": 4.2331,
+        "capacity_gib": 28.6531,
+        "device_count": null,
+        "peak_used_gib": 7.3643,
+        "sources": [
+          "linux_meminfo"
+        ],
+        "workload_samples": 544
+      },
+      "vram": {
+        "baseline_used_gib": 30.9016,
+        "capacity_gib": 31.8906,
+        "device_count": 1,
+        "peak_used_gib": 20.663,
+        "sources": [
+          "intel_dmem"
+        ],
+        "workload_samples": 544
+      }
+    },
+    "status": "measured"
+  },
+  "model": "caveling-2-mini-nvfp4",
+  "model_family": null,
+  "model_variant": null,
+  "prompt_file": "simple_office_prompt.md",
+  "prompt_sha256": "3699794c8fd8a634e0fff236cb02e894ac3c3f96838acf6e8a0eef8938211ae9",
+  "provider": "llama-swap",
+  "quantization": null,
+  "schema_version": 1,
+  "started_at": "2026-12-02T17:32:43+00:00",
+  "status": "done",
+  "stop_reason": null,
+  "telemetry": {
+    "total_input_tokens": 35683,
+    "total_output_tokens": 32317,
+    "turn_history": [],
+    "turns": 46
+  }
+}

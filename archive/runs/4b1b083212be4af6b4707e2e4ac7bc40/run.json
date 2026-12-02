@@ -1,0 +1,78 @@
+{
+  "agent": "pi",
+  "benchmark": {
+    "load_state": "unknown",
+    "provider_context_length": 131072
+  },
+  "context_length": 131072,
+  "duration_s": 8863.886,
+  "finished_at": "2026-11-30T20:55:43+00:00",
+  "has_index": true,
+  "id": "4b1b083212be4af6b4707e2e4ac7bc40",
+  "memory": {
+    "host_arch": "x86_64",
+    "host_os": "Linux",
+    "interval_s": 1.5,
+    "method": "host_sampled_used_v1",
+    "pools": {
+      "integrated_gpu": {
+        "baseline_used_gib": 1.3533,
+        "capacity_gib": 2.0,
+        "device_count": 1,
+        "peak_used_gib": 1.8937,
+        "sources": [
+          "linux_drm"
+        ],
+        "workload_samples": 5890
+      },
+      "ram": {
+        "baseline_used_gib": 5.1677,
+        "capacity_gib": 28.6531,
+        "device_count": null,
+        "peak_used_gib": 16.6359,
+        "sources": [
+          "linux_meminfo"
+        ],
+        "workload_samples": 5890
+      },
+      "vram": {
+        "baseline_used_gib": 20.0038,
+        "capacity_gib": 31.8906,
+        "device_count": 1,
+        "peak_used_gib": 20.13,
+        "sources": [
+          "intel_dmem"
+        ],
+        "workload_samples": 5890
+      }
+    },
+    "status": "measured"
+  },
+  "model": "inkling-2-mini-iq4-nl",
+  "model_family": null,
+  "model_variant": null,
+  "prompt_file": "simple_office_prompt.md",
+  "prompt_sha256": "3699794c8fd8a634e0fff236cb02e894ac3c3f96838acf6e8a0eef8938211ae9",
+  "provider": "llama-swap",
+  "quantization": null,
+  "schema_version": 1,
+  "started_at": "2026-11-30T18:27:59+00:00",
+  "status": "done",
+  "stop_reason": null,
+  "telemetry": {
+    "total_input_tokens": 371204,
+    "total_output_tokens": 236877,
+    "turn_history": [
+      {
+        "gen_tok_per_s": 53.14,
+        "ok": true,
+        "output_tokens": 60,
+        "pp_elapsed_s": 1.374,
+        "pp_tok_per_s": 296.36,
+        "prompt_tokens": 54297,
+        "turn": 168
+      }
+    ],
+    "turns": 185
+  }
+}
