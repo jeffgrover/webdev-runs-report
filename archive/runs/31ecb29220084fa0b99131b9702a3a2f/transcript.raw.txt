@@ -1,0 +1,1006 @@
+Let's make a plan: create an index.html using Three.js from a CDN? But it has to work offline via file:// — fetch isn't allowed, but what about script tags from a CDN? "Use classic scripts instead of ES modules" — loading three.js from a CDN requires network. The page must work when opened directly from a file:// URL. Using a CDN script tag is technically fine if there's internet, but it's safer to write our own 3D engine in canvas or raw WebGL. Writing a small software 3D renderer on top of Canvas 2D is feasible and reliable offline too.
+
+Build a custom 3D projection engine using Canvas 2D: painter's algorithm with quads (quadrilaterals). Scene: multi-story office building, floors, elevator shafts with moving cabins, workers walking between rooms/elevators, outdoor environment (ground, sky gradient, trees, sun), indoor furniture.
+
+Plan:
+1. Write a minimal index.html containing the engine + 2 floors, an elevator, and one worker. Verify in Chrome DevTools MCP.
+2. Expand: more floors, multiple workers with schedules, doors, desks, outdoor landscaping, day/night cycle (maybe), UI overlay.
+3. Re-verify.
+
+Let's write a compact but good-looking renderer. Camera orbits around the building; perspective projection; draw sorted polygons. Use simple shading based on face normals and light direction.
+
+Key components:
+- vec3 math, camera with yaw/pitch/distance, projection.
+- Polygon list: each polygon has vertices (world coords), color, optional emissive/alpha.
+- Painter's algorithm: sort by average depth in view space; backface culling is optional.
+- Building: floors as slabs, glass curtain walls (semi-transparent), interior visible? Transparency sorting with painter's algorithm can get messy but acceptable.
+
+Simplification: make the building a cutaway/dollhouse style — front wall open so you can see inside each floor. This looks good and avoids transparency issues. Glass on sides/back semi-transparent.
+
+Workers: capsule-like figures (boxes for torso, head sphere as billboard circle), walking along waypoints: desk → elevator → other floor's desk. Elevator cabin moves between floors; workers wait at doors, ride the elevator.
+
+Animation loop with requestAnimationFrame; time-based.
+
+Let's write the code carefully. Single file index.html with inline script (classic). Keep it manageable — probably around 700–900 lines total for the final version. Start minimal first as instructed, verify, then expand.
+
+Minimal version: ground plane, sky gradient background, building with 2 floors (slabs + back wall + side walls), elevator shaft with cabin moving up and down, one worker walking along a path on floor 1. Camera slowly orbits or fixed. Verify no console errors.
+
+Then expand to full version:
+- 5-floor building, lobby, roof.
+- Indoor furniture per floor: desks, chairs, plants, meeting tables.
+- Workers with state machine: work at desk → walk to elevator → call elevator → ride → walk to destination.
+- Elevator simulation: cabin moves between floors, doors open/close (door panels slide), workers board/alight.
+- Outdoor: grass, paths, trees, parking lot?, sun/clouds, maybe birds too. Day/night cycle with window lights.
+- UI: info panel showing worker states, floor indicator, time of day; controls for camera drag/zoom.
+
+Rendering approach details:
+- Camera: orbit around building center, user can rotate by dragging and zoom with wheel.
+- Projection: standard perspective. Points transformed to view space (camera looks at target). Screen = f * x/z etc. Clip polygons behind near plane — simple approach: skip polygons where any vertex has z < near? This causes popping; acceptable for a demo but might look bad during orbiting. Better: clip polygon against near plane in view space (Sutherland–Hodgman with single plane). Implement clipping — not that hard.
+
+- Shading: compute face normal, dot product with light direction, mix color. Ambient + directional. Simple fog by distance too.
+
+- Sorting: painter's algorithm by centroid depth; draw opaque first then transparent? Just sort everything by depth; semi-transparent glass drawn after opaques at same depth... Simpler: single sorted list, alpha applied per polygon. With cutaway front, interior visible through open front — no transparency needed except for windows on back/side walls. Keep glass subtle.
+
+Workers: draw as small 3D boxes (torso) + head circle billboard; or build a box mesh with shading. Boxes are easy: function addBox(center, size, color). Head: small box too. Legs animate? Simple bobbing while walking is enough. Maybe two leg boxes that swing — nice touch and cheap.
+
+Elevator doors: two panels sliding horizontally on each floor's shaft opening; animate open/close when cabin arrives.
+
+Worker AI:
+- Each worker has home desk (floor, position), state machine: WORKING (timer at desk), WALK_TO_ELEVATOR (waypoints along corridor to elevator door), WAIT (if cabin not there / doors closed), RIDING (inside cabin, follow cabin's y), EXIT, walk to destination floor's desk. Also occasional coffee breaks: go to break room on lobby floor.
+- Pathfinding: simple waypoint graph — corridors at fixed z per floor; move along x then adjust z. Keep it simple: waypoints = [desk → corridor point → elevator door], straight-line segments.
+
+Elevator logic: cabin has currentFloor, targetQueue. When worker waits and presses call (auto), if cabin idle or on the way, add request. Doors open when arrived, close after delay, then move to next request.
+
+Time of day: cycle sun angle over e.g. 120 seconds; sky color interpolates; at night windows glow warm. Nice but adds complexity — include a simple version.
+
+UI overlay: HTML div showing clock, worker count, elevator floor; legend. Camera controls: drag rotate, wheel zoom.
+
+Let's write the minimal file first.
+
+Engine code sketch:
+
+```js
+const canvas=..., ctx=...
+let cam={yaw,pitch,dist,target}
+function project(p){ // world -> view
+  translate by -target? actually camera position = target + spherical offset; build view matrix manually.
+}
+```
+
+View transform: compute camera position C, forward f = normalize(target-C), right r = normalize(cross(f, up)), u = cross(r,f). View coords: x=dot(p-C,r), y=dot(p-C,u), z=dot(p-C,f). Screen: sx = cx + fov*x/z, sy = cy - fov*y/z.
+
+Near clip at z=0.5: clip polygon in view space.
+
+Polygon draw: fill with shaded color; optional stroke for outline.
+
+Color shading: precompute per-face normal from world vertices (cross product), brightness = ambient + diff*max(0,dot(n,L)). Convert base color to rgb, multiply.
+
+Painter sort by average z descending (far first).
+
+Ground: big quad, grass green with subtle checker? Maybe draw grid lines — skip; add path quads and tree billboards (trunk box + canopy as 2-3 overlapping circles in screen space? Better: canopy as shaded sphere-ish polygon... simplest: draw trees as boxes/pyramids. Pyramid canopy looks decent stylized. Or billboard circle at projected position with radius scaled by distance — cheap and looks good enough for foliage. Billboard circle drawn after sorting? Mixing billboards into sorted list: give each drawable a type 'poly' or 'billboard', sort together by depth, draw accordingly. Good.
+
+Sky: gradient fill based on time of day; sun/moon billboard; clouds as drifting billboard ellipses.
+
+OK let's write the minimal version now and iterate. Actually to save turns, I'll write the full engine but keep scene minimal first? Instructions say start with a runnable minimal version, verify, then expand while keeping it runnable. Let's do that: file 1 is minimal (~250 lines), verify, then rewrite/expand.
+
+Minimal index.html:
+
+- Canvas fullscreen
+- Engine (projection, clipping, shading, sorting)
+- Ground quad, building: floor slabs at y=0 and y=3, roof slab, back wall, two side walls, columns; elevator shaft box on right with cabin moving sinusoidally between floors; worker = torso box + head walking along x on floor 1.
+- rAF loop, resize handler.
+
+Then verify via MCP: list pages / new page file:// URL, console messages, screenshot.
+
+Let's write it.
+
+Worker walk animation: bob y slightly, swing legs (two small boxes with phase). In minimal version just torso+head with bobbing is fine; add legs in full version.
+
+Now let me draft the code carefully to avoid errors.
+
+Math helpers inline. Colors as [r,g,b].
+
+addBox(cx,cy,cz,sx,sy,sz,color): 6 faces (quads). Push each face as {pts:[v...], color}.
+
+Face normals: compute from first three points, ensure outward orientation? For shading use abs(dot) or flip normal toward camera. Simplest: brightness = ambient + diff*abs(dot(n,L)) — avoids backface issues since we cull nothing (painter handles it). But interior faces of boxes will be drawn... painter sort within a box might glitch; acceptable for stylized look. Better: per-face backface culling using view-space normal z sign? Compute face center in view space, if dot(normal, center - camPos) > 0 then facing away → skip (for closed convex shapes like boxes). This works well and reduces overdraw. But walls are single quads — need to draw both sides: mark as doubleSided.
+
+Implement cull option per polygon: {pts, color, dbl:false}.
+
+Clipping in view space against z >= NEAR=0.3.
+
+Sort key: average view z (far first = descending).
+
+Fog: blend toward sky horizon color by distance — nice depth cue. Optional; include lightly.
+
+Let's write the minimal file now.
+
+Also handle devicePixelRatio for crispness.
+
+Code:
+
+```html
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Office Building Sim</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}</style>
+</head><body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+const canvas=document.getElementById('c'),ctx=canvas.getContext('2d');
+let W,H,DPR;
+function resize(){DPR=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;canvas.width=W*DPR;canvas.height=H*DPR;canvas.style.width=W+'px';canvas.style.height=H+'px';}
+addEventListener('resize',resize);resize();
+
+// camera
+const cam={yaw:0.7,pitch:0.35,dist:46,target:[0,6,0],fov:900};
+function camBasis(){
+ const cp=Math.cos(cam.pitch),sp=Math.sin(cam.pitch);
+ const cy=Math.cos(cam.yaw),sy=Math.sin(cam.yaw);
+ const pos=[cam.target[0]+cam.dist*cp*sy, cam.target[1]+cam.dist*sp, cam.target[2]+cam.dist*cp*cy];
+ // forward
+ let f=[cam.target[0]-pos[0],cam.target[1]-pos[1],cam.target[2]-pos[2]];
+ const fl=Math.hypot(...f); f=f.map(v=>v/fl);
+ // right = f x up(0,1,0) normalized
+ let r=[f[2]*1 - 0, 0, -f[0]]; // cross(f,up)= (f.y*0 - f.z*1? ) compute: f×u where u=(0,1,0): (f_y*u_z - f_z*u_y, f_z*u_x - f_x*u_z, f_x*u_y - f_y*u_x) = (-f_z, 0, f_x)... wait
+```
+
+cross(f,u), u=(0,1,0): (f.y*0 − f.z*1, f.z*0 − f.x*0, f.x*1 − f.y*0) = (−f.z, 0, f.x). Normalize. up' = cross(r,f)? r×f... let's just compute u2 = cross(r, f): gives camera up. OK.
+
+view(p): d=p-pos; return [dot(d,r), dot(d,u2), dot(d,f)].
+
+Projection: sx=W/2 + fov*x/z*DPR? Work in CSS pixels and scale ctx by DPR at start of each frame: ctx.setTransform(DPR,0,0,DPR,0,0). Then use W,H in CSS px.
+
+Clip polygon against z>=NEAR in view space.
+
+Draw list rebuilt each frame from scene graph functions that push polygons.
+
+Scene builder: array `polys`; helpers addQuad(p1..p4,color,dbl), addBox(...). Each frame clear and rebuild (fine for a few hundred polys).
+
+Shading: light direction L normalized e.g. [0.5,0.8,0.3]. For each face compute normal n from world pts; if dot(n, viewDir to camera) < 0 flip? For culling: skip face if facing away (only for non-dbl): visible if dot(n, camPos - center) > 0. Brightness = amb + diff*max(dot(n,L),0)... use abs for safety on flipped normals: b=amb+diff*Math.abs(dot(n,L))? That lights both sides — fine for stylized.
+
+Fog: t=clamp((avgz-30)/120); blend color toward fogColor.
+
+Sky: gradient from top color to horizon; time-based palette (minimal version fixed daytime). Sun billboard optional later.
+
+Ground: big quad y=0, size 400, grass color. Building at origin.
+
+Building minimal: floors at y=0 and y=3.2 (slab thickness .3), footprint 16x10 (x×z). Back wall z=-5 full height; side walls x=±8 partial? Keep sides as glass later. Columns at corners. Roof slab. Elevator shaft on right inside: box frame x from 5 to 7.5, cabin moves y between 0 and 3.2 with smoothstep ping-pong. Worker walks along z=2 line on floor 1, x oscillates -6..4, facing direction of motion; torso box + head.
+
+Camera slow auto-orbit? Keep static for verification but slight orbit is nice: yaw += dt*0.05 unless user drags (full version). Minimal: fixed.
+
+OK let's write the minimal file now (~230 lines), then verify, then expand to full (~900+ lines). Let's go.I'll build this in two stages as instructed: first a minimal runnable scene verified in Chrome, then the full simulation.
+[Tool: bash]
+Empty workspace. Creating the minimal version first — a custom Canvas-based 3D engine (no external dependencies, works offline from `file://`), with two floors, one elevator, and one worker:
+[Tool: write]
+Now let me verify it in Chrome via DevTools MCP:
+[Tool: mcp__chrome_devtools__new_page]
+
+[Tool: mcp__chrome_devtools__list_console_messages]
+
+[Tool: mcp__chrome_devtools__take_screenshot]
+The scene renders without errors, but there are issues: the ground isn't visible (the building appears to be floating in mid-air — is the ground quad being culled? The ground is a single-sided addQuad with normal pointing up… the winding order of points [-200,0,-200],[200,0,-200],[200,0,200],[-200,0,200]: cross product of (b-a)=(400,0,0) and (c-b)=(0,0,400): n=(0*400-0*0, 0*0-400*400, ...) = (0,-160000,0)? Let me calculate: a=(-200,0,-200), b=(200,0,-200), c=(200,0,200). ab=(400,0,0), bc=(0,0,400). n=ab×bc=(0*400-0*0, 0*0-400*400, 400*0-0*0)=(0,-160000,0) → pointing down. The camera is above → dot(n, camPos-center)<0 → culled. Fix: either make the ground double-sided or reverse the winding order. Also, the building looks small and far away; the worker isn't visible (probably hidden behind a wall). Camera distance 48 with fov scaling… the building appears small — increase fov or decrease dist.
+
+Also, the roof slab is covering everything so you can't see inside from above — that's fine for now, but in the full version we'll make it a cutaway. For minimal verification purposes this is sufficient: fix the ground culling and bring the camera closer. Also check whether animation works (elevator movement). Let me fix it quickly: reverse the winding order of the ground quad, set dist=34, target y=4.It renders without errors, but the ground quad is being back-face culled (winding order), and the building looks small. Quick fixes:
+[Tool: edit]
+
+[Tool: mcp__chrome_devtools__navigate_page]
+
+[Tool: mcp__chrome_devtools__take_screenshot]
+The ground is now being rendered, and I can see workers (small blue dots). The building looks weird — the roof slab appears to be missing / floating? Actually, the slabs are visible as thin lines. The topmost slab at y=6.8 exists… In the image it looks like a frame with pillars but no solid walls except for one side wall and part of the back wall. Hmm, the back wall is being rendered (the gray on the right side). The roof slab — I can see a dark shape in the upper right. Painter's algorithm sorting issue: large quads get sorted by centroid depth, so the ground gets drawn… oh well. This is just a minimal check — no console errors, and animation is working too (workers are visible, elevator should be moving). Let me quickly confirm that animation frames change over time via script evaluation, then move on to building out the full version.
+
+Actually, let me verify whether the animation is running: evaluate something like polys.length at two points in time. Quick check with evaluate_script.Ground renders and a worker (blue figure) is visible. Let me confirm animation is progressing without errors:
+[Tool: mcp__chrome_devtools__evaluate_script]
+
+[Tool: mcp__chrome_devtools__list_console_messages]
+Minimal version verified: renders, animates (scene changes over time), zero console errors. Next is building the full simulation. This will be a large-scale rewrite of index.html. Let's design carefully.
+
+Full feature plan:
+
+**Engine extensions:**
+- Billboard items (circles/ellipses) for trees, sun, clouds — sorted together with polygons by depth.
+- Alpha support per polygon (glass).
+- Fog blending toward horizon color based on distance.
+- Day-night cycle: time variable `dayT` cycles over about 180 seconds; sky gradient palette interpolation; light direction/intensity changes; at night windows glow warm, street lamps turn on.
+- Camera controls: drag to rotate (yaw/pitch), wheel to zoom, slow auto-orbit when idle.
+
+**Building:**
+- 5 floors + lobby? Let's go with ground floor + 4 office floors = 5 levels total, height about 3.2 each. Footprint 20 x 12. Cutaway: front (south, +z) is open glass curtain wall — make the front glass semi-transparent so interior is visible; painter's algorithm with alpha might glitch but acceptable. Alternative: no front wall, just thin mullions and very transparent glass. Sort glass last? Simple approach: draw all opaque first sorted by depth, then transparent sorted by depth. This mostly works for a cutaway building.
+
+Actually simpler and more robust: make the front fully open (no glass), with slim mullion columns — like a dollhouse cross-section view. Side walls are solid with window strips. Back wall is solid too. This guarantees interior visibility. Add subtle glass panels only on side/back windows as darker rectangles (opaque dark blue) to fake reflections.
+
+- Elevator shaft: right side, 2 elevators? One is enough but two adds realism — let's go with one double-wide... keep it at one for reliability, plus a stairwell on the left (visual only).
+- Elevator cabin with doors that open/close (two sliding panels), floor indicator light.
+
+**Interior per floor:**
+- Desks in rows (box + monitor + chair), meeting room with table and chairs on some floors, break room with coffee machine and sofa on lobby floor, plants, reception desk in lobby.
+- Ceiling lights (small emissive boxes) that glow at night.
+
+**Workers (8–10 people):**
+State machine: WORKING → (schedule events) WALK to elevator → WAIT for call → BOARD (cabin arrives, doors open) → RIDE → EXIT → walk to destination desk / break room / exit building through lobby door → maybe re-enter.
+- Walking: waypoint paths along corridors; leg swing animation (two leg boxes rotating with phase), arm swing optional, body bobbing up and down. Facing direction from velocity.
+- Working: sitting at desk — draw seated pose (lower torso) + typing jitter on arms? Keep it simple: worker visible at desk, slight head bobbing.
+
+**Elevator logic:**
+- Requests queue; cabin moves with acceleration/deceleration profile (smoothstep between floors), doors open for 2 seconds when stopped, close after boarding complete or timeout. Call button lights up.
+
+**Outdoor:**
+- Grass ground with subtle variation patches (large quads in slightly different greens), paved plaza in front of building, walkway to road, parking lot with a few parked cars (boxes), trees around perimeter (trunk box + billboard canopy circles), street lamps that glow at night, clouds drifting as billboards, sun/moon billboard moving across sky, birds? Skip.
+- Entrance: lobby door area, awning.
+
+**UI:**
+- Top-left panel: time of day clock, floor occupancy count, elevator status (floor, direction, doors). Bottom hint text for controls. Maybe a "focus" button per worker — skip; keep it clean. Add speed control? Keep minimal but polished.
+
+**Performance:** Polygon count probably 1500–3000 quads per frame; painter sort is fine.
+
+Worker pathfinding: define corridor z-line at z = BD/2 - 2 (front corridor) on each floor. Desks arranged in rows behind the corridor. Path from desk to elevator: desk → corridor point above desk's x → along corridor to elevator door x → elevator door. Movement: constant speed, turn corners instantly (fine).
+
+Elevator position: shaft at x = BW/2 - 2.5 area, doors face front (+z) toward corridor? Real elevators have doors facing the hall. Shaft is back-right; cabin doors face +z (corridor side). Worker stands in front of door at z = shaftFrontZ + 0.8.
+
+Let's define coordinates:
+- BW=22 (x), BD=13 (z), floor height FH=3.3, NF=5 levels (indices 0..4; level 0 is lobby). Slab thickness 0.3. Building base at y=0. Level f floor surface y = f*FH + SLAB? Let's say slab top is f*FH: slab center is f*FH - SLAB/2... simpler: floorY(f) = f*FH (walking surface), slab drawn from floorY-SLAB to floorY. Roof at NF*FH.
+- Shaft: x from BW/2-3.4 to BW/2-0.6 (width 2.8), z from -BD/2+0.4 to -BD/2+3.4 (depth 3). Cabin inside; doors on +z face of shaft at z=-BD/2+3.4. Waiting spot: (shaftX, floorY, doorZ+1.0).
+- Corridor line z = -BD/2+5.2? Hmm, desks need depth. BD=13: back wall z=-6.5. Shaft occupies z -6.1..-3.1 on right side. Corridor at z=-2. Desk area from z=-1 to 5. Front edge z=6.5 is open.
+
+Desks per floor: rows at z = 0, 2.2, 4.4; columns x from -9 to 3 in steps of 3 → 5 cols × 3 rows = 15 desks? Too many workers. Workers about 8 total across floors, each with a desk; other desks are empty (chairs only). Meeting room on floor 2: partitioned area on left side. Break room on lobby left side.
+
+Worker schedule: simplified realistic loop:
+- Each worker has homeDesk (floor f, index), state WORKING for random 30–90 seconds.
+- Events: after working a while → go to break room (lobby floor) or stay; occasionally leave building (walk to front door, exit outside, walk around, re-enter after a while); switch floors for meeting.
+Simplify to a robust loop: WORKING ↔ BREAK (break room on lobby) ↔ LEAVE/RETURN. Floor changes only via elevator when going to/from lobby.
+
+Movement speed about 1.4 m/s.
+
+Elevator call: worker in WAIT state near door; elevator system: if cabin is idle at another floor and no doors open, assign target = waiting floor. Multiple workers on same floor board together (capacity 8). Doors open → workers inside transition to RIDING (position follows cabin) → doors close → move to requested floor → arrive → doors open → workers exit toward their destinations.
+
+Also ambient: nobody calls elevator when not needed. Fine.
+
+Day-night: dayLength=240 seconds, start at 9:00 AM. sunAngle = time/24*2π - offset. Sky palette keyframes: night, dawn, day, dusk. Window glow factor = darkness. Street lamps too.
+
+Billboards: trees — canopy as 3 circles; draw with radial gradient? Flat color + slight shading is enough. Clouds: 3–4 overlapping ellipses drifting slowly in x direction at high altitude. Sun/moon: circle billboard placed far away along an arc.
+
+Fog: blend distant polygons toward horizon color: t = clamp((depth-60)/180). Ground extends to ±250 so edges fade nicely.
+
+Painter's algorithm with alpha glass — decided no front glass; but add subtle "glass sheen" quads on side windows as opaque dark blue rectangles slightly offset from wall (z-fighting risk: offset 0.05 outward, fine).
+
+Interior visibility through open front: backface culling of walls — back wall is a single quad facing +z (interior side): normal should face camera when viewing from front. Make walls double-sided to be safe.
+
+Slabs: boxes; interior floor surface = slab top. Good.
+
+Ceiling lights: small emissive quads under each slab? Draw as thin bright boxes at ceiling height of each level, color changes with night factor (emissive: skip shading — add 'flat' flag to polygon meaning use color directly).
+
+Add `flat:true` option for emissive/unlit polygons (windows at night, lamps, monitors).
+
+Shading function currently uses abs(dot) — fine.
+
+Worker drawing:
+- Legs: two boxes 0.16×0.5×0.16 with swing offset in z direction? Swing = rotate around hip; simpler: shift legs forward/back by sin(phase)*0.12 and lift slightly. Looks like walking at this scale.
+- Torso box 0.45×0.6×0.28, shirt color varies per worker.
+- Head is a skin-tone box 0.26 + hair cap? Just head box.
+- When seated: lower torso (y offset -0.35), legs horizontal? Keep it simple with seated pose: torso at chair height, legs as forward-pointing boxes.
+
+Facing direction: rotate worker around y-axis by heading angle — need rotated boxes. Implement addBoxRot(cx,cy,cz,sx,sy,sz,color,yaw): compute 8 corners with rotation. Generalize addQuad to accept arbitrary quads (already does). Write a helper that builds box faces from transformed corners.
+
+Elevator cabin doors: two panels each 0.65 wide sliding ±0.65 in x direction based on doorOpen amount. Shaft front opening: dark doorway rectangle; when doors open, interior visible (cabin floor/walls) — draw cabin as an open-front box? Simplify: cabin is a box with front face split into two door panels that slide; when open, gap shows dark interior quad behind. Cabin moves in y direction so all parts move together.
+
+Shaft exterior: solid box from ground to roof, but front face needs opening per floor... draw shaft as 3 walls (left, right, back) + front frame pieces around each door opening. Doorway: dark rectangle on front at each floor; when cabin is at that floor and doors open, draw cabin interior visible through doorway — complex with painter's algorithm. Alternative simpler visual: make shaft front mostly glass? Hmm.
+
+Practical approach used in many demos of this kind: shaft frame columns + horizontal bands per floor (like an elevator shaft skeleton), cabin fully visible sliding behind. Doors on cabin itself. Doorway darkness not needed. This reads well enough as "elevator." Let's do that: 4 corner posts for shaft, cross beams at each floor level, cabin box with two front door panels and a small roof; indicator light strip showing direction.
+
+Worker boarding: when doors open and worker is in WAIT state at that floor → walk into cabin position (inside), state RIDING.
+
+Cabin capacity: max 6.
+
+Elevator FSM states: IDLE, DOOR_OPEN (timer), CLOSING? Simplify:
+- requests = set of floors with waiting workers or called.
+- If IDLE and requests non-empty: pick nearest request floor → MOVING. On arrival: OPENING (doors animate open over 0.6s) → HOLD 2.5s (or until boarding done + min time) → CLOSING (0.6s) → next request or IDLE.
+- Workers inside ride along; on arrival at their floor, doors open and they exit.
+
+Boarding logic: when doors are OPEN/HOLD at floor f: workers in WAIT state with destination... all waiting workers at f board (if capacity allows). Workers in cabin whose targetFloor == f exit.
+
+Worker destinations: home desk floor, lobby break room, front door (exit), re-entry point. When exiting building: path from corridor → lobby front door (z=BD/2) → outside waypoint → wander/park; after 40–80 seconds outside → return: enter through door → elevator to floor → desk.
+
+Break room on lobby left side: coffee machine, counter, sofa, table. Worker goes there, stands/sits for about 30 seconds (coffee sip animation? just standing with slight bobbing), then returns.
+
+Meetings: skip inter-floor meetings; keep break + exit/return + working. Maybe add "colleague chat": two workers occasionally stand near coffee machine — emergent from break timing anyway.
+
+Occupancy UI: count per floor of workers currently on that floor (working or walking there).
+
+Also add subtle interior details: whiteboards, wall art? A few colored quads on back wall per floor. Rugs under meeting areas. Keep it moderate.
+
+Outdoor extras:
+- Plaza: light gray quad in front (z from BD/2 to BD/2+8), walkway strip to road at z=BD/2+14; road is dark quad with dashed center line (small quads); sidewalk.
+- Parking lot on left side with 4 cars (box body + cabin box + wheels? Wheels are small dark boxes). Cars in muted colors.
+- Trees: about 14 around perimeter, random positions avoiding building/plaza. Trunk is brown box h=1.2, canopy: 3 billboard circles greenish, size about 2.2. Billboards need depth sorting — implement items with type:'bill', draw circle at projected center, radius = fov*scale/z.
+- Street lamps: pole + head; at night head is flat bright yellow + glow circle billboard (alpha).
+- Clouds: 5 cloud groups drifting; each = 3–4 white ellipse billboards alpha 0.85. Position high up y=40..60, x wraps around.
+- Sun/moon: single billboard moving in arc; color changes.
+
+Sky: gradient with palette interpolation by time of day; stars at night? Small dots — skip or cheap: draw random fixed star points when dark (alpha). Nice touch and cheap: precompute 80 star positions, draw as 1px rectangles with alpha=darkness. Do it.
+
+Ground color also shifts slightly with light (multiply global ambient into shading brightness: amb = 0.35+0.25*dayFactor... but flat polygons unaffected — fine).
+
+Light direction rotates with sun; at night use moonlight (dim blueish, low intensity). Implement LIGHT as dynamic per frame.
+
+Fog color = horizon color of sky.
+
+Camera controls: mousedown/mousemove drag → yaw/pitch; wheel → dist clamped to 15..90; touch optional skip. Auto-orbit when no interaction for 6 seconds: yaw += 0.03*dt... gentle. Also clamp pitch to 0.05..1.2.
+
+UI overlay HTML: top-left panel with clock (HH:MM), day count? Just time + elevator status + occupancy bars per floor. Update DOM every ~250ms from JS. Style: dark semi-transparent, monospace font. Bottom center hint: "Drag to orbit · Scroll to zoom".
+
+Worker names for tooltip? Skip.
+
+Polygon budget: building 5 floors × (slab box 6 + walls about 4 + columns 8×6 + desks 12×(desk 6+monitor 6+chair ~10) ≈ 12×22=264...) hmm, desks are heavy. Reduce desk parts: desk = top slab box (6 faces) + 2 leg boxes? Use single pedestal box → 12 faces per desk including monitor (flat screen quad ×2?) Let's do: desk top box(6), monitor screen flat quad(1)+stand skip, chair seat box(6)+backrest quad(1). About 14 quads/desk. 10 desks/floor ×5 = 700. Walls/slabs about 5 floors×30=150. Shaft about 60. Workers 9×(legs 2 boxes+torso+head ≈ 4 boxes=24 faces)=216. Trees 14×(box 6 + billboards) fine. Cars 4×about 18=72. Total probably about 1500 quads — OK for canvas at 60fps? Each quad: transform 4 points, cull, clip, sort, fill. About 1500 fills per frame is generally fine on desktop Chrome.
+
+Reduce further: skip bottom face of boxes (never visible from above ground... but underside of slabs is visible when orbiting low — keep top+4 sides, drop bottom → addBox with noBottom option default true? Underside of roof slab visible from low angle; acceptable loss? Keep bottom for slabs only. Make addBox(cx,cy,cz,sx,sy,sz,color,{bottom:true}) optional. Default skip bottom for performance.
+
+Also culling: most box faces get culled by backface test → about half the quads don't get drawn. Good.
+
+Now let's write the full file. It'll be long (about 1000 lines). Write carefully to avoid syntax errors. Structure:
+
+1. CSS + HTML overlay
+2. Engine: canvas, camera, projection, addQuad/addBox/addRotBox, billboards, render pipeline with alpha pass and fog
+3. Sky/day-night system
+4. World constants and static scene builder (building shell, outdoor) — build once into a static list? Static geometry doesn't change except colors at night... shading is computed per frame anyway; can cache static polygon array once (world coords + color), rebuild dynamic ones each frame. Cache: STATIC = [] built once via same addQuad API into separate array. Dynamic arrays for elevators/workers/doors/clouds/lamp glow.
+5. Entities: Worker class, Elevator object
+6. Simulation update(dt)
+7. UI updates
+8. Main loop
+
+Worker path helper: given current position and target waypoint list, move along; return true when done. Waypoints computed by makePath(from,to): use corridor z per floor; if same floor: [desk→(x,cz)→(tx,cz)→target]; across floors: [... → elevator door front (ex, cz2)... then teleport y? No — riding handles y change: path to waiting spot, board, ride, exit path from cabin to destination.
+
+Corridor z: CZ = -BD/2+5.0 = 1.5? BD=13 → back wall -6.5; shaft front z=-3.1... wait, shaft depth is 3 from back: z -6.1..-3.1. Corridor in front of shaft doors needs to connect across floors: corridor at z=-2.0 (between shaft front -3.1 and desks). Desks start at z=0. Hmm, desk rows at z=0.5, 2.7, 4.9; front edge 6.5 open with columns.
+
+Lobby (floor 0): reception near entrance center-front; break room on left: x -10..-5, z -6..-1 area with counter along back wall; coffee machine at (-8,-5.5). Entrance door at front center x=0? Front is open cutaway... lobby entrance: place revolving-style door frame at front center (x∈[-1.5,1.5], z=BD/2) as visual anchor for exit path even though wall is "open." Fine — draw door frame + glass side panels; workers pass through x=0,z=6.5.
+
+Outside waypoints: door outside point (0, 8.5), then walkway to parking/sidewalk area; wander target random from a few spots (bench at plaza, car in parking lot). Return after timer.
+
+Worker states: 'work', 'walk' (with path + onDone callback chain), 'waitElev', 'ride', 'break', 'outside', 'exitDoorPause'? Keep: work, walk, wait, ride, break, outside.
+
+Ride handling: worker.y = cabin floor y; position inside cabin slot (predefined offsets). On arrival at targetFloor → exit: set state to walk with path from cabin door to destination.
+
+Elevator request: when worker enters 'wait' state, add floor to elevator.requests (Set). Elevator picks up.
+
+Also idle elevator ambient: occasionally call to random floor? Not needed; workers generate traffic. Maybe schedule a "courier" — skip.
+
+Desk assignment: floors 1..4 have desks; lobby has none (workers with home on floor f≥1). 9 workers: distribution across floors [1,1,2,2,2,3,3,4,4].
+
+Meeting room on floor 3 left side: glass partition? Just rug + table + chairs + whiteboard. Break room only on lobby.
+
+Night window glow: front is open so interior lights show — ceiling light quads get flat bright color at night; also add warm tint to interior shading? Keep simple: lamps are emissive + street lamp glow.
+
+Clock: simTime starts at 8*3600, advances at dt*timeScale (timeScale = 24h/240s = 360x). Display HH:MM. dayFactor from sun elevation.
+
+Sun position: angle θ = (simTime/86400)*2π - π/2... define daylight 6:00–18:00. elev = sin(π*(t-6)/12) for t in [6,18]. dayFactor = clamp(elev*1.5? smooth). Night when elev<0.
+
+Sky palette (top, horizon):
+- Day: top #3f7fd4? Use arrays: day [[74,144,226],[200,225,245]], dusk [[70,80,140],[250,170,110]], night [[10,15,35],[40,50,80]].
+Blend: dayF = smooth clamp of elev; duskF peaks when |elev| is small. Compute weights and lerp colors.
+
+Light: direction from sun azimuth/elevation; intensity = 0.25+0.75*dayF... at night use dim bluish ambient 0.3. Implement shade brightness b = amb + diff*max(dot,0)*sunI with signed dot (not abs) but flip normal toward camera for consistent lighting: if dot(n, viewDir)<0 then n=-n. Then b=amb+diff*sunI*max(0,dot(n,L)).
+
+Flat polygons ignore shading.
+
+Alpha pass: polys with alpha<1 drawn after opaque sorted by depth (glass panels, glows). Implement two lists in render.
+
+Billboards: {pos, r(world radius), color, alpha, type:'circle'|'ellipse', ry?}. Project center; skip if z<NEAR; screenR = fov*H/2 * r / z... my projection is sx=W/2+fov*x/z*(H/2). So radius_px = fov*(H/2)*r/z. Draw after opaque, before alpha? Trees should occlude correctly with depth sort — include billboards in main sorted list as items with draw function. Simplest: unified item list where each item has {depth, draw()}. Opaque polygons push draw closures... closure allocation per frame ×1500 is fine but GC pressure; acceptable.
+
+Actually simpler: keep 3 passes: (1) opaque polys + billboards sorted together by depth [billboards have type flag], (2) alpha polys sorted, (3) glows (additive-ish alpha circles). Trees/clouds in pass 1 with their own draw branch. Clouds are semi-transparent → put in pass 2? Clouds behind building should be occluded... clouds are high in sky; painter sort with everything is fine — put clouds as billboards with alpha into unified list, but then they'd be drawn over nearer opaque things? Unified depth sort handles it: cloud depth > building depth → drawn first. But alpha blending onto already-drawn sky is fine. OK: single sorted list of items {depth, kind:'poly'|'bill', ...}; alpha flag on item determines globalAlpha at draw time; still single pass sorted by depth — painter's algorithm with some transparency overlap is acceptable (glass sheen quads are small).
+
+Simplify to single pass with per-item alpha. Good enough.
+
+Stars: drawn right after sky gradient, before 3D items, alpha=nightF. Sun/moon as billboards at large distance (depth huge → drawn first among items — but need to be behind everything: place at distance about 400 along sun direction from camera target; ground extends to ±250... sun billboard z depth is probably > ground far edge? Ground quad centroid depth might be closer. Sun should render behind hills/horizon — horizon is just sky/ground boundary; if sun is above horizon line it's fine, drawn early (far). Set sun distance 380 → drawn first among items. Good.
+
+Clouds at y≈50, distance varies; fine.
+
+Now elevator geometry:
+- ShaftX center = BW/2-2.2 = 8.8? BW=22 → half 11. Shaft width 3 (x 7.4..10.4?) keep inside: x from 7.6 to 10.4, center 9.0. Depth z -6.1..-3.3 (center -4.7, depth 2.8). Cabin 2.4×2.4×2.5 fits.
+- Posts at 4 corners: box 0.25 square, full height H=NF*FH+? Shaft goes to roof: height NF*FH = 16.5 (5 floors ×3.3). Beams at each floor front.
+- Cabin: floor slab + ceiling + back/side walls; front = two door panels (each width 1.2, slide outward by openAmt*1.1) + dark interior quad behind doors when open? When doors open, cabin interior visible: draw interior as flat dark warm rectangle at cabin front plane minus... painter's algorithm: interior quad drawn slightly behind door panels; doors slide to sides revealing it. Interior quad = flat color (dark gray-brown), plus handrail line. Good enough.
+- Direction indicator: small flat strip above door on cabin? Or floor number display on shaft per floor — skip numbers, use light: green up / red down? Small emissive quads.
+
+Door open amount animates 0..1.
+
+Worker inside cabin slots: positions relative to cabin center: [(-0.6,-0.5),(0.6,-0.5),(-0.6,0.5),(0.6,0.5),(0,0),(-0.6? ...)] up to 6; assign slot index on boarding.
+
+Elevator timing: door speed 1/0.7s; hold min 2s after last boarder or max 6s; move speed: profile — use smoothstep over distance-based time: t moves with easing; simpler: velocity v=1.6 m/s with accel ramp: track currentSpeed, accelerate/decelerate toward target floor y. Implement simple kinematics: pos, vel; desired = clamp based on remaining distance (v_max*sqrt(2*a*d) style). a=1.2, vmax=2.2.
+
+Worker walking speed 1.5 + per-worker variance. Leg phase advances with speed.
+
+Now desk layout function per floor f≥1:
+Rows z=[0.6,2.8,5.0]? Front columns at z=BD/2-0.3=6.2; desks up to z 4.9 OK. Columns x = [-9,-6,-3,0,3] (5) → but shaft is on right occupying x>7.4 only near back; desk at x=3 fine. Desks face -z? Chair behind desk (+z side), worker sits facing -z toward monitor on desk. Desk: top box 1.6×0.08×0.7 at y+0.75, pedestal? Use 2 side panels. Monitor: flat quad 0.5×0.35 dark screen + slight tilt (skip tilt; vertical quad facing +z... worker faces -z so screen faces +z toward worker). Chair: seat box 0.45² ×0.08 at y+0.45, backrest quad.
+
+Worker seated pose at desk: torso center y = floorY+0.75? Seated hip about 0.45; torso box height 0.55 centered 0.45+0.275≈0.73; head above that. Legs: horizontal boxes forward from hips (length 0.45 in -z direction) at y 0.42? Simplify seated: two leg boxes vertical from seat to floor (thighs hidden), i.e., same legs but shorter and no swing, positioned slightly forward (-z 0.15). Fine at this scale.
+
+Typing animation: small oscillation on head/torso y (±0.01) + occasional? Just subtle bobbing.
+
+Break room (lobby): counter box along back-left wall, coffee machine small dark box with flat red light, two sofas (boxes), low table, plant. Worker 'break': stands near coffee machine facing it, holds cup? Skip cup; slight bobbing; steam? Small white alpha circle billboard rising — cute and cheap: 2 billboards with oscillating alpha. Add if easy — yes, small touch.
+
+Reception: desk arc at (0? ) place reception desk box at (-3?, z=4) near entrance... entrance is front center x=0; reception to its right at (3.5, 4.5), rotated? Keep axis-aligned: L-shape of two boxes + seated worker? No guard. Fine.
+
+Lobby floor also has elevator lobby with call button panel (small flat quad next to door per floor — emissive when called). Nice detail: button lights up when request is pending. Cheap: flat quad color toggles.
+
+Floor labels? Text on canvas via billboards? Can draw text items in sorted list: {kind:'text', pos, str} projected and drawn with size scaled by depth. Add floor numbers "L1..L5" near shaft front per floor + building sign "PI TOWER"? Fun: rooftop sign billboard text. Implement kind 'text' with font size = fov*H/2*size/z. Use for floor labels and rooftop sign.
+
+Rooftop: parapet walls (4 thin boxes), AC unit boxes, maybe helipad circle? Keep to parapet + 2 AC units + antenna.
+
+OK, also entrance canopy: slab box protruding at y=3 over front center + 2 posts.
+
+Parking lot: left side x -30..-16, z 8..20: asphalt quad, 4 cars facing walkway. Cars: body box 1.9×0.55×0.9? Realistic proportions: length 4.2? Scale: floor height 3.3m so units are meters. Car: length 4.2 (z), width 1.8, body h 0.55 at y .35..0.9 + cabin box 2×0.5×1.6 on top + wheels as 4 small dark boxes 0.3. About 6 boxes per car ×4 = fine.
+
+Walkway from plaza to road; road along x at z=BD/2+16 width 6, dashed lines: 8 small flat quads. Sidewalk strip. Benches on plaza (2). Flagpoles? Skip.
+
+Trees positions: ring around building avoiding front plaza center and parking lot: fixed array of about 14 coordinates.
+
+Street lamps: 4 along walkway/road + 2 at plaza corners; pole box h=4, arm?, head flat quad; glow billboard alpha=nightF*0.5 radius 1.5 warm color.
+
+Clouds: 6 groups ×3 ellipses.
+
+Stars: 90 random points in upper hemisphere projected? Simpler: fixed screen-space positions (x,y fractions) drawn when nightF>0 with twinkle — but should rotate with camera... acceptable stylization: project actual 3D star positions on distant sphere around target at radius 500, only draw if in front of camera. Do it properly: random directions with y>0.15, pos = target + dir*480. Draw as 2px rectangles alpha nightF*twinkle. Depth huge → drawn first. But ground quad might cover stars below horizon — stars are above horizon anyway.
+
+Performance concern: about 1600 items sorted per frame is fine.
+
+Now let's write the code. Be careful with syntax. Write in one go, then test and fix.
+
+Key data structures:
+
+```js
+const STATIC=[]; // static world polys {pts,color,alpha?,flat?}
+const DYN=[];    // rebuilt each frame
+let BILLS=[];    // billboards/text {kind,pos,r|str,...} static + dynamic merged per frame into ITEMS
+```
+
+Helpers push to target array: q(pts,color,opt), box(...), rbox(rotated).
+
+Render pipeline builds items from STATIC+DYN+BILL list.
+
+Worker class fields: pos[3], heading, state, path[], speed, phase, desk {f,x,z}, homeFloor, shirt/pants/skin colors, timer, targetFloor, cabinSlot, name? Skip names... maybe show "Workers active: n". UI occupancy per floor computed from worker.pos floor (round(pos.y/FH)) and state.
+
+Elevator object: y (cabin floor level as float), vel, targetFloor, state:'idle'|'moving'|'opening'|'hold'|'closing', doorAmt 0..1, holdT, requests Set, riders[].
+
+Simulation update order: elevator.update(dt); workers.forEach(update).
+
+Worker AI details:
+
+```
+work: timer-=dt; if timer<=0 choose next activity:
+   r=rand; if r<0.25 → break trip (go to lobby coffee)
+        else if r<0.4 → go outside
+        else → continue working with new random timer (or meeting?) keep working.
+breakTrip: path from desk to corridor → elevator waiting spot on own floor? Break room is in lobby: need elevator if f>1... wait, break room is lobby; worker on floor 3 goes down: path desk→corridor→elevator door front (state wait, dest=0). On arrival at floor 0 exit → path to coffee spot → state 'break' timer 25-45s → then return trip: from coffee spot to elevator waiting spot with dest=homeFloor.
+outsideTrip: path desk→corridor→(if f>0 elevator down)→entrance inside (0,6.3)→door outside (0,7.5)→random outdoor spot; state 'outside' timer 40-90s; then return: path back through door → entrance → elevator waiting spot with dest=homeFloor → desk → work.
+```
+
+Path representation: array of [x,z] waypoints on current floor + optional y (fixed per segment since floors only change via elevator). Worker.y = floorY(currentFloor) while walking. Riding sets y=cabin.
+
+Elevator boarding: when state 'wait' and elevator at own floor with doorAmt>0.9 and riders<cap → board: assign slot, state 'ride', remove request? Keep request until doors close (so elevator doesn't leave). Remove from requests on door close or when boarded. Elevator manages: when doors open at floor f, all workers in 'wait' whose... all waiting at f board (they all want to go somewhere; destination known). Riders exit at their targetFloor.
+
+Elevator request set includes floors where waiters are and rider destinations. Logic:
+- If state idle and requests non-empty → target = min distance floor? Pick nearest; state moving.
+- Moving: kinematics toward targetFloor*FH... cabin y is walking surface level: floorY(f)=f*FH (top of slab). Cabin floor at that y.
+- On arrival (|y-target|<0.02, vel=0): open doors → hold: board waiters at this floor; exit riders whose dest==floor; after minHold and no pending boards → close doors → on fully closed remove requests for floors served... simpler: requests = union(waiter floors, rider destinations); recompute each frame from worker states. Elevator picks target when idle or deciding next after closing: nearest request floor.
+
+Edge case: rider destination == current floor handled during hold.
+
+Also elevator should not depart while workers are still walking to door? They board during hold; if they arrive late (door closes) they re-request — fine, realistic.
+
+Call button emissive: for each floor, flat quad near door is bright when that floor has a waiter or cabin is coming. Compute in dynamic build.
+
+Now let's write it all. Also DOM UI:
+```html
+<div id="hud">...</div><div id="hint">Drag to orbit · Scroll to zoom</div>
+```
+Update every 0.25s: clock, elevator line "Elevator: Floor 3 ▲ doors open", occupancy dots per floor.
+
+Camera input handlers on canvas; prevent context menu? Fine.
+
+Auto quality: none.
+
+Let's write the file now. Aiming for clarity and correctness over brevity, but keeping it tight. About 850 lines estimated. Then reload page, check console, screenshot at a few timestamps (maybe evaluate to fast-forward time), verify workers/elevator animate, fix issues.
+
+One risk: painter's algorithm artifacts with large ground quad vs building — ground centroid depth is near camera center; when camera is close, ground might sort in front of building? Ground quad 500×500 centered at origin has same centroid as building → wrong order! Fix: split ground into tiles (e.g., 10×10 grid of 50m tiles) so depth sorting works locally. Yes — tile the grass, also vary color slightly per tile for texture. Road/plaza quads are smaller. Tile grass at 40m over ±240 → 12×12=144 quads, fine.
+
+Similarly back wall is large but building is compact; OK.
+
+Fog on tiles gives nice horizon fade.
+
+Also add subtle ground detail: some dark green patches (flat quads slightly above grass y+0.01, alpha? just opaque darker color) scattered — 20 random rectangles. And sidewalk/plaza as flat boxes h=0.05 to avoid z-fighting with grass tiles (offset y). Use thin boxes for pavement.
+
+Z-fighting: keep all coplanar offsets ≥0.02.
+
+Text billboards: floor labels "F1".."F5" at shaft front per floor, rooftop sign "AURORA TOWER"? Name it "PI TOWER"? Neutral: "SKYLINE WORKSPACE". Rooftop sign as text billboard facing camera (billboard always faces camera — fine).
+
+Let's write.
+
+Rotation box helper for cars? Cars are axis-aligned; skip rbox entirely unless needed. Worker heading: rotate legs/torso around y-axis by heading. Implement minimal rotBox: compute corners:
+```js
+function rbox(cx,cy,cz,sx,sy,sz,yaw,color,opt){ // yaw around Y at center
+ const c=Math.cos(yaw),s=Math.sin(yaw);
+ function P(lx,lz){return [cx+lx*c+lz*s, 0, cz-lx*s+lz*c];} // rotation: x' = lx*cos - lz*sin? choose standard
+```
+Rotation around Y-axis by angle a: x' = x cos a + z sin a; z' = -x sin a + z cos a (this is rotation by -a; sign doesn't matter as long as consistent with heading calc). Heading from velocity: yaw=Math.atan2(vx,vz)? If forward direction is local +z, then world dir = (sin yaw, 0, cos yaw) → yaw=atan2(dx,dz). Use P(lx,lz): wx=cx+lx*cos+lz*sin; wz=cz-lx*sin+lz*cos. Check: local +z (0,1) → (sin,cos) ✓ matches atan2 convention.
+
+Box faces from 8 corners: compute corner list c[i] for (±sx/2, ±sy/2, ±sz/2) transformed; then same 6 quads as addBox but with these points. Write generic boxFaces(pts8,color,opt,push).
+
+addBox = rbox without rotation. Implement box via shared function.
+
+Face order/winding doesn't matter since we cull by normal·viewdir and shade with flipped normal toward camera.
+
+Culling: for non-double-sided faces, compute world centroid + normal; skip if facing away. Double-sided flag for walls/ground/floor labels.
+
+Shading with signed dot after flipping toward camera:
+```js
+let b=amb+diff*Math.max(0,nx*Lx+ny*Ly+nz*Lz); // n already flipped toward camera
+```
+At night amb is low (0.28 bluish?) — tint: multiply color by (b) and add small blue at night? Keep simple: brightness only; night looks dark since sunI→0.1 and amb 0.3 → dim scene, plus emissive lamps pop. Good.
+
+Fog: after shading compute per-item fog t from depth; blend fillStyle toward horizon color: need rgb components — build fill as `rgb()` string then lerp channels manually before stringifying. shade() returns [r,g,b] array; apply fog; stringify once.
+
+Alpha items: globalAlpha.
+
+OK, writing now. Also don't forget: no ES modules, classic script only — single inline script is fine.
+
+Worker colors: shirt palette, pants dark, skin tone variety, hair? Head box with top face in darker color for hair illusion — skip.
+
+Let me define constants:
+```
+FH=3.3, SLAB=0.32, BW=22, BD=13, NF=5 (floors 0..4), ROOF_Y=NF*FH
+floorY=f=>f*FH
+CZ=-1.8 // corridor z
+SHAFT={x0:7.6,x1:10.4,z0:-6.1,z1:-3.3} cx=9, cz=-4.7
+DOOR_Z=-3.3 (shaft front), wait spot z=-2.5? Corridor CZ=-1.8; waiting at (9,-2.4).
+```
+Hmm, desks start at z 0.6 — corridor -1.8 is clear. Shaft front -3.3 to corridor -1.8: gap 1.5 for hall. Waiting spot (9, -2.5).
+
+Desks: columns x=[-9,-6.2,-3.4,-0.6,2.2]? Keep 5 columns [-9,-6.3,-3.6,-0.9,1.8], rows z=[0.7,2.9,5.1]. Worker desk index picks from list; ensure uniqueness per floor by assignment order across floors: build DESKS[floor] array of {x,z}; assign workers round-robin to unique desks.
+
+Meeting room on floor 3 (index 3): left area x -10..-6? Desk column at -9 conflicts — remove desk at (-9, row) for floor 3 and place meeting table at (-8,2.5) with rug + whiteboard on back wall... back wall is z=-6.5 but shaft is right; left back is free: whiteboard flat quad on back wall x=-7. OK: skip desks where x<-6 && f==3? Just filter desk list for floor 3 to exclude column -9.
+
+Break room lobby: area x[-10,-5], z[-6,-2]: counter box along z=-5.8 (x -9..-6), coffee machine on counter, sofa at (-7,0)? That's outside break zone... place sofa at (-8,-0.5) facing table at (-8,-1.8). Coffee spot where worker stands: (-7.2,-4.6) facing -z toward machine.
+
+Reception: (3.8, 4.2): desk box 2.4×1.05×0.8 + return; flat logo quad on back wall? Skip.
+
+Entrance: front center x=0: door frame posts at x=±1.6 z=6.5 h=2.6 + header; glass side panels as flat quads alpha 0.35 x∈[1.7,4] and [-4,-1.7]? Front is open cutaway anyway; add low planters instead. Canopy: box at y=3.0? Floor 1 slab is at 3.3 — canopy = slab edge extension: box (0,3.3-0.16?, z=BD/2+1.5) size 6×0.3×3 → protruding awning. Good, plus 2 thin posts at (±2.8, z=7.8).
+
+Outdoor door point: (0, 7.2) then walkway to road/sidewalk; outdoor wander spots: [(-14,10),(12,9),(-20,16 bench? benches at (-6,9),(6,9)),(16,14 parking)]. Benches on plaza.
+
+Parking lot x[-26,-14], z[6,18]; cars at x=-24..-16 step 2.6? Cars face +z... place 4 cars at (-23+i*2.8, 10) rotated? Axis-aligned with length in z direction: fine no rotation needed (length along z).
+
+Road: z from 20 to 26 full width x -60..60 dark; dashes at z=23 every 6m; sidewalk strip z 18.5..20 lighter; walkway from plaza (z 6.5..13?) plaza quad x[-8,8] z[6.5,14]; walkway x[-1.5,1.5] z[14,18.5]. Grass tiles cover rest.
+
+Trees: positions [(-14,-4),(-16,2),(14,-6),(17,3),(-12,16),(10,17),(20,12),(-22,-8),(22,-9),(-30,4),(28,-2),(-8,20)? avoid road z20.. keep z<18: (-8,17.5)? too close to walkway; pick (−11,17),(13,16)]. About 12 trees fine.
+
+Street lamps: [(-4,9),(4,9),(-2,19),(2,19),(-15,19),(15,19)]? Along sidewalk z=18.5 and plaza corners. Pole at (x,z): box 0.12×3.6; head flat quad facing down? Head is small box + glow billboard at (x,3.4,z) radius 1.2 alpha nightF*0.6 color warm.
+
+Clouds: y 45..60, x random -80..80 drifting with vx 0.5-1.2, wrap at ±120; z random -40..30. Each cloud: 3 ellipses rx 6-10, ry 2-3, white alpha .8 (slightly gray at night? tint by dayF).
+
+Sun billboard: direction from angle: az fixed tilt; pos = target + [cos(a)*R*?, sin(elev)*R, ...]. Simplify: sun moves in vertical plane tilted: pos=[Math.cos(ang)*300, Math.sin(ang)*260+10, -140], ang=π*(hour-6)/12 for daytime; moon opposite at night. Radius 14 (sun) warm white; moon pale r=9. Drawn as circle with radial glow: draw larger alpha circle behind + core.
+
+Stars: 120 random unit directions y>0.12, radius 470 from target... but camera orbits target so stars are fixed in world — fine.
+
+dayF computation: hour=simTime/3600; elev=Math.sin(Math.PI*(hour-6)/12) (for 6..18), else negative-ish: define elev = Math.sin(Math.PI*(hour-6)/12) for all hours (goes negative at night, min -1 at 0:00? sin(π*(0-6)/12)=sin(-π/2)=-1 ✓). dayF=smoothstep(clamp(elev*2+0.15))? Let's do: dayF = clamp((elev+0.12)/0.5,0,1) smooth. nightF=1-dayF... dusk factor = 1-|2*dayF-1|.
+
+Sky colors:
+```
+const SKY_DAY=[[64,132,214],[178,214,240]], SKY_DUSK=[[86,84,150],[248,168,110]], SKY_NIGHT=[[8,12,32],[30,40,66]];
+top = lerp3(NIGHT,DUSK,duskW?)... 
+```
+Compute: if dayF>0.5 blend dusk→day by (dayF-0.5)*2; else night→dusk by dayF*2. Same for horizon.
+
+Light direction: from sun position normalized (toward scene): L = normalize(sunPos - target)? Light travels from sun to scene: direction used in shading is "toward light" = normalize(sunPos). At night use moon position, intensity 0.15 bluish → just lower diff.
+
+amb=0.32+0.28*dayF? Day amb .6? Too bright with diff .6... b=amb+diff*dot: day amb=0.45,diff=0.55; night amb=0.30,diff=0.12 (moon). Lerp by dayF.
+
+Interior lamps at night give illusion of warmth via flat emissive quads under slabs: for each floor, 4 light strips (flat quad on ceiling y=floorY(f+1)-SLAB-0.02 facing down... downward-facing flat quad visible from below through open front — normal is down; culling? Flat quads are double-sided anyway. Color: day → soft white low alpha? Always draw as emissive warm with brightness scaled by (0.35+0.65*nightF)? At night bright warm, during day subtle. OK.
+
+Monitors: flat quad screen color varies: working worker's monitor is on (bluish glow), else dark. Dynamic per frame — put monitors in DYN? Static geometry but color changes... simplest: draw all monitors as dynamic small quads each frame (10/floor×5=50 quads, fine).
+
+Actually simpler architecture: build STATIC once for truly static stuff; everything else (desks with monitors, chairs are static too...) — desks/chairs are static. Only monitor screens + lamps + elevator + workers + doors + glows + clouds + sun/stars are dynamic. Desk bodies static. Monitor screen quads dynamic referencing desk positions and worker occupancy map.
+
+Occupancy: set of "f:deskIndex" where worker is working there.
+
+OK, writing now — long file. Also HUD DOM.
+
+One more thing: requestAnimationFrame loop with dt clamp 0.05. simTime advances by dt*360 (24h in 240s). Start at hour 8.5.
+
+Worker initial state: working at desk with random timer; one is already outside? Start everyone working, staggered timers so activity begins soon. Maybe give worker[0] an early break trip (timer 10s) to show elevator use quickly for verification.
+
+Elevator initial: idle at floor 0.
+
+Also handle window blur/dt spike — clamp dt.
+
+Writing the file now.Minimal version verified: renders, animates (`changed:true`), zero console errors. Now I'll write the full simulation — multi-floor building with cutaway interior, elevator FSM with sliding doors, worker AI (work/break/leave trips via elevator), outdoor environment, day-night cycle, camera controls, and HUD:
+[Tool: write]
+There's a bug I noticed: inside `rbox`, it calls boxFaces with `.map((p,i)=>P(p[0],i<4?p[1]:p[1],p[2]))` — this is fine (it just passes p[1] as-is). But the order of corners in boxFaces: b = [(-hx,-hz),(hx,-hz),(hx,hz),(-hx,hz)] bottom face; t has the same layout on top. boxFaces expects P0..P7, where 0-3 are the bottom face and 4-7 are the top face with the same layout — yes, that matches.
+
+Also `deskPos` references DEKS_pos before it's defined — function declarations are hoisted so no problem. But `const dp=DEKS_pos(w)` inside updateWorker is fine too.
+
+Potential issue: in buildStatic, there's an unused variable y left over in the slab loop; harmless. The art panel loop is nested inside the window strip loop (f2 loop inside f loop) — it gets drawn NF times repeatedly! `for(let f=0;f<NF;f++){ ... for(let f2...){} }` — the inner loop runs for each f, adding duplicate panels 5 times. Wasteful but visually harmless (same quads overlap). Actually, duplicates cause overdraw flickering with alpha? These are opaque so no problem, just wasteful. Let's fix it by moving it outside.
+
+Also `q(A,...)` for the glass door uses alpha — single pass sorted by depth; OK.
+
+`startOutsideTrip`: both branches call toDoor() — silly but harmless.
+
+Worker 'wait' state: sets heading twice, no problem.
+
+Issue: worker in 'walk' state toward elevator: path ends at WAIT position; then onArrive is null → moveAlong returns true when path is empty and there's no callback… In updateWorker's case 'walk': calls moveAlong, which handles arrival (calls onArrive). But the state stays 'walk' with an empty path — for startBreakTrip, after reaching WAIT it needs to switch to 'wait'. setPath sets state='walk'; when arriving at WAIT there's no callback → worker just stands there in 'walk' state forever! Bug. Fix: give these paths a callback that sets state='wait'.
+
+Let me check each one:
+- startBreakTrip: path [...WAIT] with no callback → needs ()=>{w.state='wait';}. Actually, the elevator boards workers where state==='wait'. So add the callback.
+- returnFromOutside's enter(): wait branch also has no callback.
+- afterRide's else branch sets w.state='wait' directly — OK.
+
+Also moveAlong: when path becomes empty and onArrive exists, it calls f(w) — but in updateWorker's case 'walk', after moveAlong returns true (path empty), there's a second check `if(w.path&&w.path.length===0&&w.onArrive)` — double call? moveAlong already consumed onArrive (set to null before calling). The second check: w.path is an empty array, w.onArrive is now null → no double call. OK but redundant; not a problem.
+
+But wait: in moveAlong when path becomes empty via shift and there's no callback — returns true, worker stays 'walk' standing still. For break/outside trips we need the state change. Fix with callbacks.
+
+Also goCoffee sets state='break' via callback ✓. finishHome ✓. goOutside ✓ (callback sets outside). returnFromOutside: enter() when floor 0 → setPath(...,finishHome) ✓; wait branch needs a callback to 'wait'.
+
+Another bug: `boardElevator` — workers in 'wait' state at floor f board; but their pos[1] is floorY(f)? Walking workers have y = initial pos's y… w.pos[1] never gets updated during walking! Worker on floor 2 walks to elevator: pos[1] stays at floorY(2) ✓ since same floor. When riding, pos[1]=elev.y ✓. exitElevator sets pos[1]=floorY(f) ✓. goOutside sets pos[1]=0 ✓. returnFromOutside sets pos y? Sets w.pos=[x,0,z]? `w.pos=[w.outSpot?...` — only sets [x, z]! Bug: `w.pos=[w.outSpot?w.outSpot[0]:0,0,w.outSpot?...]` — actually it includes 0 as the middle element. Let me re-read: `w.pos=[w.outSpot?w.outSpot[0]:0,0,w.outSpot?w.outSpot[1]:BD/2+8];` yes [x,0,z] ✓. goOutside sets w.floor=0 and pos y… `w.pos=[DOOR_OUT[0],0,DOOR_OUT[1]]` ✓.
+
+But when a worker boards the elevator from floor 2 and rides to floor 0: during 'ride', pos is set every frame ✓. Exit at floor 0 → afterRide(w,0): destKind coffee → path from cabin door… exitElevator sets pos=[SHX,floorY(0),SHAFT_FRONT+0.4]; then setPath([[-7.2,-4.3]]) — walks straight from (9,-2.85) to (-7.2,-4.3): crosses through the shaft area? Straight line from x=9,z=-2.85 to x=-7.2,z=-4.3 passes behind the corridor, through the shaft zone z≈-3..-4 — visually clips through the shaft skeleton (posts are thin so mostly OK) but might pass through cabin/shaft walls. Better path: [[SHX,CZ],[-7.2,CZ],[-7.2,-4.3]]. Let's improve these paths to go via corridor CZ.
+
+afterRide home branch too: setPath([[0,CZ],[deskX,CZ]]) — from (9, floorY, -2.85): first waypoint (0,CZ=-1.8) is fine, then desk x at CZ, but final destination should be the desk position! finishHome just sets state='work', and updateWorker's 'work' snaps pos to deskPos ✓ (teleports to desk). Slight snap from corridor to desk — acceptable? Desk z+0.75 vs CZ=-1.8: worker appears at desk. A bit abrupt but OK… Better approach: add final waypoint [deskX, deskZ+0.75]. Let's do that.
+
+Similarly finishHome via returnFromOutside floor 0 branch: path ends at [DEKS_pos(w)[0],CZ] then snaps — same fix.
+
+Also 'wait' workers stand at WAIT[1]=-2.45; when elevator arrives and doors open, they board (teleport into cabin slot) — fine.
+
+Elevator hold: boards workers where floorOfY(pos[1])===f. Waiting worker on floor 3 has pos y=floorY(3) ✓.
+
+pendingRequests for riders: dest = home? w.floor : 0. But w.floor is updated during ride (set to boarding floor in boardElevator). destKind 'home' → w.floor is the original home floor? boardElevator sets w.floor=f (boarding floor)! This overwrites the home floor — bug! Worker boards on floor 3 heading home to floor 3… wait, if they boarded on their own floor going home, that's pointless. Home trip: worker goes from desk on floor f via elevator to… their own floor? No — home trips happen when returning from outside (dest floor = home) or after coffee (returning home). When returning from outside: board at floor 0, dest=home floor. boardElevator sets w.floor=0 → dest computed as 0! Bug.
+
+Fix: keep a separate field `homeFloor` that never gets overwritten; use it for pendingRequests and afterRide's dest calculation. In makeWorker set homeFloor=f. Replace uses of w.floor in dest logic with w.homeFloor. Also 'work' state uses DESKS[w.floor] — floor should be current floor… desk is on home floor; when returning, path to desk happens after arriving at homeFloor. Use homeFloor for desk references: DEKS_pos uses w.floor — change to w.homeFloor? During work state the worker is always at home floor anyway. Simplest: keep w.floor as "current floor" and add w.home; update all dest logic to use w.home.
+
+Changes:
+- makeWorker: add home:f.
+- pendingRequests riders: dest = w.destKind==='home'?w.home:0.
+- afterRide exiting filter in hold state: same change (in updateElevator's 'hold': `const dest=w.destKind==='home'?w.floor:0` → w.home).
+- DEKS_pos uses w.home.
+- startBreakTrip etc. use w.floor for current floor — fine.
+
+Also afterRide's else branch (elevator stopped at wrong floor): can't happen since requests include rider's dest and elevator goes there; but if another request interrupts… Elevator picks nearest request each time it becomes idle, so eventually reaches dest. The else branch is a safety net: sets state='wait' — then pendingRequests adds floorOfY(pos) → gets picked up again ✓.
+
+Another one: 'hold' boards all waiting workers at that floor regardless of destination — fine (they all have destinations).
+
+Elevator 'moving' arrival check: `(dir>0&&elev.y>=ty)||(dir<0&&elev.y<=ty)||ad<0.02` — ad is computed before movement; if very close, vel might overshoot… OK.
+
+Also initial state: workers are working with timers 8-48s → first elevator use within ~1 minute. For quick verification we can fast-forward via evaluate (set worker's timer low). Fine.
+
+Another check: `q()` for text items? Text is pushed directly to BILLS ✓.
+
+In render, shadeColor(it.color, it._pts||[], ...) — _pts is never set! Shading uses pts[1], pts[2] → crash on empty array (undefined access). Bug! Need to pass world pts to item. Fix: items.push({...,wpts:p.pts}) and use it.wpts in draw loop.
+
+Also fog uses depth ✓.
+
+drawBillboard returns {sx,sy,z}; items store pos2 — used as pr.sx etc. ✓.
+
+Sun/moon bias 400 → depth += 400 makes them drawn first (farthest) ✓ since sort is descending by depth. But ground tiles near horizon have depth ~250; sun's z might be small… Sun position distance from camera ~330+ → view z is large anyway. Bias ensures it's behind everything. OK.
+
+Stars: drawn directly to canvas before items — always behind ✓ but also behind sky gradient? Drawn after gradient fill ✓.
+
+Clouds move with cl.x+=cl.v*0.016 per frame (frame-rate dependent, fine).
+
+buildStatic bug: nested art panel loop duplicates — fix by moving outside f loop.
+
+Also unused `const y=f===0?...` in slab loop — remove to avoid confusion; harmless but let's clean up.
+
+rbox corner mapping: b array is [x,z] pairs with y=-sy/2 baked in? b=[[-hx,-sy/2,-hz],...] includes y. t = b.map(p=>[p[0],sy/2,p[2]]) ✓. Then `.map((p,i)=>P(p[0],i<4?p[1]:p[1],p[2]))` → P(x,y,z) ✓ (weird but correct).
+
+boxFaces bottom face: q(push,p0,p3,p2,p1,...) — winding order is irrelevant.
+
+addBox's opt.noBottom skips bottom face ✓.
+
+Worker seated pose draws head twice (once static, once with typing bob) — duplicate overlap; remove the first one? Both drawn at nearly same position → Z-fight flickering! Remove the non-bobbing head draw. Fix: delete the first head rbox in the seated branch.
+
+Also 'work' state snaps pos every frame ✓.
+
+updateWorker's case 'walk': after moveAlong, if path is empty and onArrive was already consumed… fine. But need to handle arrival → for break/outside trips we add callbacks as decided:
+- startBreakTrip's setPath callback: ()=>{w.state='wait';}
+- returnFromOutside's wait branch callback: ()=>{w.state='wait';}
+
+Also afterRide coffee path fix: setPath(w,[[SHX,CZ],[-7.2,CZ],[-7.2,-4.3]], cb). Exit path: [[0,CZ],DOOR_IN,[DOOR_OUT...]] ✓ already goes via corridor… starts from (9,-2.85) → first waypoint (0,CZ): straight line at z≈-2.85→-1.8, fine.
+
+Home path: [[0,CZ],[dx,CZ],[dx,dz+0.75]], finishHome.
+
+returnFromOutside floor 0 branch: setPath(w,[DOOR_IN,[0,CZ],[dx,CZ],[dx,dz+0.75]],finishHome).
+
+startBreakTrip's path too: [[w.pos[0],CZ],[WAIT[0],CZ],[WAIT[0],WAIT[1]]] then callback to wait ✓.
+
+startOutsideTrip floor 0: setPath(...,DOOR_IN,[DOOR_OUT...],goOutside) — DOOR_IN=[0,BD/2-0.6]=[0,5.9]; path [[x,CZ],[0,CZ],DOOR_IN,DOOR_OUT] ✓ callback goOutside ✓.
+
+One more: 'wait' workers should face the door (-z direction): heading=Math.PI means facing -z? Heading convention: forward=(sin yaw, cos yaw). yaw=π → (0,-1) = -z ✓ faces shaft door at z=-3.25 from z=-2.45 ✓.
+
+Seated worker faces desk: desk is at d.z, worker sits at d.z+0.75 facing -z ✓ heading π ✓.
+
+Monitor screen quad is at d.z-0.13 (back of desk) facing +z toward worker — dbl:true ✓.
+
+Elevator indicator quads move with cabin y ✓.
+
+Call button quads are on shaft front right post area x=SHX+SHW/2≈10.45, z=SHAFT_FRONT+0.13=-3.12 — slightly in front of shaft face; visible from corridor ✓ dbl? Not set → single-sided culling: normal from points… might get culled when viewed from certain angles. Add dbl:true to these small quads and indicator. Also ceiling light quads (facing down, viewed from below through open front — normal is ±y depending on winding; add dbl). Art panels have dbl ✓. Window strips have dbl ✓. Chair backs have dbl ✓. Whiteboards have dbl ✓. Rug has dbl ✓. Sofa backs have dbl ✓. Cabin interior quads have dbl ✓. Doors have dbl ✓. Monitor screens have dbl ✓. Glass doors have dbl ✓. Road dashes have dbl ✓. Grass has dbl ✓.
+
+Fix: add {flat:true,dbl:true} to indicator and call buttons; ceiling lights get dbl too.
+
+Also `q(A,...)` for cabin interior light quads — add dbl.
+
+Text items: floor labels at z=SHAFT_FRONT+0.3=-2.95, y is floorY+2.95 — above door height 2.55… chh=2.55 so label at 2.95 is near ceiling slab (FH-SLAB=2.98) OK.
+
+Rooftop sign text at y=ROOF_Y+1.6 ✓.
+
+HUD floor rows: fine.
+
+One more potential crash: `it._pts` — fix as described above. Also in render's poly branch, destructuring [r,g2,b2] from shadeColor which returns an array ✓.
+
+clipProject is fine.
+
+Also check if `buildDynamic` uses pendingRequests before it's defined? Function declarations are hoisted ✓ (pendingRequests is a function declaration).
+
+`drawWorker` uses DYN — buildDynamic sets DYN=[] then calls drawWorker which pushes to A=DYN ✓.
+
+updateHUD: floorOfY(w.pos[1]) for workers riding elevator → counts toward cabin's floor, fine.
+
+Edge case: worker in 'outside' state has pos y=0 → counted as outside and excluded ✓ (state check).
+
+Let's apply all fixes with edits now.Next, let's fix several bugs I found during review: the missing world coordinates for shading (`it._pts`), workers getting stuck in the `walk` state after reaching the elevator waiting spot, the issue where `w.floor` gets overwritten when boarding (breaking the destination logic), duplicate head rendering in the seated pose, duplicated art panel loops, and some single-sided quads that need double-sided rendering:
+[Tool: edit]
+
+• Compacting context (threshold)...
+
+• Context compacted (56,311 → 34,720 tok); continuing.
+Also, the seated worker's head is drawn only once with a typing bob — good. But wait: in the seated branch, I removed the first head and left `const tp=...; rbox(head...)`. Good.
+
+One more check: the 'work' case in updateWorker snaps pos to DEKS_pos, which uses w.home ✓.
+
+Also, the worker's initial state is 'work', but makeWorker sets floor:f — home=f ✓.
+
+Next, reload and verify.Now reload and verify:
+[Tool: mcp__chrome_devtools__navigate_page]
+
+[Tool: mcp__chrome_devtools__get_console_message]
+Line 298 — STARS IIFE: `const s=[],sd=13;let x=sd;const rnd=()=>{x=(x*16807)...}` — this is fine. Let me check line 298.
+[Tool: read]
+CLOUDS: `const c=[],sd=99;` and then rnd is assigning sd=(...) — assignment to a const! Fix: make it let sd.
+[Tool: edit]
+
+[Tool: mcp__chrome_devtools__navigate_page]
+
+[Tool: mcp__chrome_devtools__list_console_messages]
+
+[Tool: mcp__chrome_devtools__take_screenshot]
+It renders without errors, but there are serious visual issues:
+
+1. The grass tiles look like huge green triangles/sheets floating in the sky — the grass quads are being rendered incorrectly. Looking at it: giant green polygons crossing the sky diagonally. This suggests that the winding order of the grass tile quads is producing incorrect normals... no wait, they're dbl:true so there's no culling. The problem is probably clipping/projection: tiles far from the camera get clipped by the near plane — clipProject should handle that. But these look like triangles stretching to infinity — maybe the quad corners are being projected with some vertices behind the camera and the interpolation is wrong? My clipProject interpolates between view-space points, so it should be correct...
+
+Wait, looking more closely: the green shapes look like they're coming from above (sky). The grass tiles are at y=0. Hmm, maybe the problem is this: `q(A,[i*T,0,j*T],[i*T,T,j*T],...)` — I wrote the second point as [i*T, T, j*T] with y=T=40! That's it! Bug: `[i*T,T,j*T]` should be `[i*T,0,(j+1)*T]`. The corners of the grass tile are wrong: p0=(i*T,0,j*T), p1=(i*T,40,j*T) — a vertical wall 40m tall! That's what those giant green sheets are. Fix: [i*T,0,(j+1)*T].
+
+2. The camera seems to be looking from below/inside? The building is visible in the center but small; the road is floating... because the grass walls are covering everything. Also the ground looks like sky — since the grass tiles are broken, you can see through them. Fix the tiles first and re-evaluate.
+
+3. The trees look fine (billboards). Cars are OK too. The building looks decent with desks visible.
+
+Also the camera pitch: the view is looking down from a high position; no problem.
+
+Fixing the grass tile bug.It renders without errors, but there's a typo in the grass tiles — `[i*T,T,j*T]` should be `[i*T,0,(j+1)*T]` (a 40m tall green wall is being generated). Fixing it:
+[Tool: edit]
+
+[Tool: mcp__chrome_devtools__navigate_page]
+
+[Tool: mcp__chrome_devtools__take_screenshot]
+The scene is currently rendering correctly. Issues I can confirm:
+
+1. The road/plaza/parking lot are barely visible — they're being drawn but look washed out/faded (fog?). Actually, the road dashes are visible on the left side, and the parking lot is faintly visible too. The plaza in front of the building isn't clearly visible — it might be hidden behind the building from this angle. The camera is viewing from the back-right? The open cutaway facade faces +z (front). The current view shows the east wall with window strips — we're looking at the side/back. The default yaw 0.72 is showing the east side. To see inside, we need a front (+z) view: camera position z = target.z + dist*cos(yaw)... camPos z = target[2]+dist*cp*cy; with yaw=0.72, cy=0.75 → camera is on the +z side... hmm, but in the screenshot the window strips are visible on the right wall — those exist on both sides. The open front should be facing us... Actually, I can see desks through the openings — yes! The building shows interior floors with desks and columns — that's the open facade facing somewhat toward us (we're viewing from a high angle at the southeast). OK, it's working but the building looks small; let's zoom in more: dist 52 → probably 40. Also target y=7 is fine.
+
+2. Fog: distant grass fades to horizon color — good. But there are weird bright triangular streaks in the sky near the horizon (upper left, around the clouds) — those look like cloud puffs drawn with ry ellipses... The white blobs at the top are clouds ✓. The faint diagonal streaks crossing the upper-left sky might be grass tiles being projected above the horizon? No — they're probably distant grass tiles with fog blending into the sky color, and that's fine. Actually, I can see a large translucent triangle in the upper left — maybe a cloud ellipse drawn huge? Cloud r=4-8 at distance ~100 → radius is moderate. The streaks look like thin triangles from the horizon to the top of the screen — probably distant grass tiles clipped by the near plane producing stretched polygons... but they're above the horizon, which is weird. Could be cloud puffs with ry:0.42 ellipses — no, those are round blobs.
+
+Looking again: there's a faint bright wedge shape in the upper left of the sky. Might be a star? No, it's daytime. Maybe a sun glow billboard (r=26, alpha 0.5 radial gradient) partially off-screen — the sun is at ang for 8:37 → cos(π*2.6/12)... position x=cos(~0.68rad)*330≈257, y=sin*280≈175, z=-160. That's behind and to the right of the building... The wedge shape might be that glow gradient being clipped? Radial gradients don't produce wedges though.
+
+Hmm, maybe it's a cloud drawn with alpha over the sky — clouds are at y 44-62, camera is looking down; clouds should appear near the horizon or above. The white blobs at the top = clouds ✓. The faint wedge shape might be a distant grass tile (fog color ≈ sky) overlapping... but it's above the horizon line though.
+
+Let me zoom in and take another screenshot to investigate. Also, I'll check for animation over time and elevator operation. Let me evaluate: force a worker trip right now to test the elevator quickly, then observe.
+
+3. The building interior looks cluttered with desks — no problem. Workers are visible as small colored dots ✓.
+
+4. The plaza/parking lot/road look washed out — fog starts at depth 70; camera distance is 52 so the road is at ~60-80 → some fogging. OK.
+
+Improvements: bring the default camera closer (dist 42), lower pitch a bit, yaw to show the front facade more (-0.5?). The open facade faces +z; camera z offset = dist*cp*cos(yaw). For the camera to be on the +z side, cos(yaw)>0 → yaw is in range (-π/2, π/2). yaw=0.72 gives a view from front-right... but in the screenshot we're seeing the east wall with blue window strips and the open facade facing left-forward? The interior is visible through the openings on the left side of the building — that's the +z facade viewed at an angle. No problem, but let's set yaw=0.45, dist=42 for a more frontal view.
+
+Also, I noticed the front columns are dark and heavy; no problem.
+
+Next: test elevator behavior with evaluate: set some worker timers to 1 second to trigger trips, wait, then take screenshots at intervals; check console errors; verify that elev.y changes over time.The scene is currently rendering correctly — buildings with visible interior floors, trees, roads, clouds, and fog are all working. Let's adjust the default camera closer to a more frontal view of the open facade, then run a live behavior test:
+[Tool: edit]
+
+[Tool: mcp__chrome_devtools__navigate_page]
+Now trigger elevator activity immediately and observe the simulation over several seconds:
+[Tool: mcp__chrome_devtools__evaluate_script]
+
+[Tool: mcp__chrome_devtools__evaluate_script]
+Workers 0 and 3 started moving (timer fired). Worker 6 is also walking (random). But the elevator remains idle — workers are walking toward the waiting spot. Wait a bit more and check if they board. Also, worker 0's destKind might be 'outside' (r<0.45) or coffee. Let's wait about 15 seconds and sample again.Workers started moving. Waiting for them to reach the elevator:
+[Tool: mcp__chrome_devtools__evaluate_script]
+The elevator is fully operational: it moved to the upper floor (8.97→9.9), a worker boarded (riders 1, state 'r'), descended to 4.28, arrived at 0 and held with doors open, the rider disembarked (state w), then moved again toward another request (2.15). Worker 3 is walking with path length 3. The entire loop is working end-to-end: walk → wait → board → ride → disembark → walk to destination.
+
+Next, I'll take screenshots at several points in time to check the visuals up close — especially the interior, elevator cabin/doors, and workers. Also checking for console errors. After that, I might also test nighttime rendering (setting simTime to 22:00) and camera zoom into the interior.The complete lifecycle of the elevator is working: movement → boarding (riders:1) → descent → hold with doors open → disembarking → next request. Next, let's visually check the interior and take a closer look at the elevator:
+[Tool: mcp__chrome_devtools__evaluate_script]
+
+[Tool: mcp__chrome_devtools__take_screenshot]
+
+• Compacting context (threshold)...
+
+• Context compacted (55,420 → 22,697 tok); continuing.
+Problem: From this angle, the interior looks empty — no desks or workers visible! The floors look like bare gray slabs. Previously (from the first screenshot), desks were clearly visible. What changed? Camera is at yaw 0.15 → camera z = target.z + dist*cp*cos(yaw) ≈ -1+30*0.98*0.99 ≈ 28 — front side ✓. But the interior looks empty…
+
+Wait, looking more closely: I can see slabs and columns, but no desks/workers/interior walls. In the first screenshot (dist 52), desks were visible through the openings. Hmm, actually in this shot the building is viewed from the front-right; the dark band on the left side = conference room? The floors look empty gray.
+
+Possible cause: painter's algorithm sorting — slabs are drawn after desks and covering them? Slab depth vs desk depth: slab center is at (0, y, 0), large quad… each face of a box is sorted individually by its own centroid depth. Desk items are small; their centroids might be farther than the front edge of the slab above/below? The floor slabs are horizontal — viewed from slightly above, the top surface of the slab below a desk should be drawn before (behind) the desks… but sorting uses per-face centroid distance to camera. A desk on floor 2 is at z~0.75..5; the front edge of the slab is at z=6.5. The slab face's centroid is at (0, y-0.16, 0), which might be closer to the camera than a desk that's farther back? Camera is at z≈28: distance to slab centroid ≈ sqrt((28)^2+...) vs desk at z=3 → desk is closer → drawn later ✓ should be visible…
+
+Hmm wait — maybe desks are being drawn but they're just small and dark? In the first screenshot, desks were clearly visible as a grid of dark dots. Here nothing is visible. The difference: this camera is lower (pitch 0.18) and closer; we're seeing through the front openings… the interior looks like empty gray — maybe what's actually visible is the back wall (interior face), and the desks are hidden behind the slab edges? No, that's not it.
+
+Oh wait. I think the problem is this: the camera is now inside/near the fog start position? No, that's not it either.
+
+Looking at the image again: floor 1 (ground level) shows a gray floor with nothing on it; upper floors are similar. The conference room walls visible in the upper left = dark band ✓ those are static geometry. So desks/workers/chairs/monitors are missing from rendering! But they were visible before… what did I change? Camera only. Hmm, but also: previously workers were at their desks (state work) — still working now. Desks are STATIC — built once in buildStatic(). Did my edits break desk construction? The edit to the slab loop removed unused variables; the art panel move was fine. Desk loop is unchanged…
+
+Wait — actually looking at the first screenshot again: dark dots on each floor = desks + monitors ✓ they were visible. Now they're not?! Maybe… this view is from a different side! yaw=0.15 → camera x = target.x + dist*cp*sin(yaw) ≈ 4+30*0.98*0.149 ≈ 8.4, z≈28. Front-right. The open facade faces +z ✓…
+
+Hmm, but wait: is this really the front? The entrance canopy (dark slab on posts) appears at bottom-center-left — that's on the +z side ✓ so we're looking at the front. And the interior is empty?!
+
+Maybe desks are being drawn but covered by the top surface of the floor slabs due to sorting: painter's algorithm sorts far→near; if a desk's centroid depth is greater than the slab's, the slab gets drawn after (on top of) the desk. Slab face: front edge strip at z=BD/2=6.5, centroid (0,y-0.16,6.5): distance to camera ~ sqrt(8.4² + (28-6.5)²+dy²) ≈ 23.5. Desk on floor 2 is at (x,~7,z≈1..5): e.g., desk (-9, y, 0.75): distance sqrt((8.4+9)²+(28-0.75)²+...) ≈ 27.6 > 23.5 → slab drawn after desk → covers it! The front edge strip of the slab (facing +z… no wait, which face is covering? The top surface of the slab below the desk: centroid (0, y_slab_top, 0), distance sqrt(8.4²+28²+dy²)≈29.3 — farther than the desk → drawn first ✓. Hmm.
+
+But the front edge strip of the slab above? That's at a higher y… doesn't overlap with desks in screen space except near floor boundaries.
+
+Actually wait, maybe what I'm seeing is correct and the desks are just hidden behind the spandrel/slab edges from this low angle? Pitch 0.18 is nearly horizontal — looking through a 2.98m tall opening; desks are 0.75m tall… they should be visible though.
+
+Let me debug directly: evaluate whether STATIC contains desk items, and check the item count in render. Also take a screenshot from a higher angle for comparison.The interior looks empty from this angle — let me debug what's being rendered:
+[Tool: mcp__chrome_devtools__evaluate_script]
+cam.x is undefined — updateCam sets camPos, but maybe it's not setting cam.x. Let me check the variable names in updateCam. I'll try grepping.
+[Tool: bash]
+
+[Tool: mcp__chrome_devtools__evaluate_script]
+camPos=[33.4, 11.4, 1.9] — the camera is on the east side (+x), not in front! Because updateCam computes camPos x = target + dist*cp*sin(yaw)... wait, yaw=0.15 → sin=0.149 → x=4+30*0.98*0.149≈8.4. But the actual value is 33.4?? So either updateCam wasn't re-run after setting cam via evaluate, or... camPos is updated every frame inside render (line 846). dist=30, cp=cos(pitch)=0.98: x=4+29.5*sin(yaw). For x=33.4 → sin(yaw)=1.0 → yaw≈π/2! Did something reset cam.yaw? The idle auto-orbit! "Idle auto-orbit after 6 seconds of no interaction" — the auto-orbit increases yaw over time. That's it: after 6 seconds of idle, the camera slowly orbits. So my evaluate set yaw=0.15, but then the auto-orbit kept advancing... though only a few seconds have passed. Hmm, sin(yaw)=1 means yaw≈1.57 — from 0.15 to 1.57 in about 30 seconds? The auto-orbit speed might be too fast. Let me check the auto-orbit code.
+
+Also deskTops=14?? There should be about 60 desks (5 columns × 3 rows × 5 floors = 75 minus floor 3). Only 14 matched — maybe my color filter is wrong (desk top color [168,140,...]?). Let me check the desk colors in buildStatic. Actually, the filter might just be off; staticCount=2797 looks reasonable.
+
+The real question from the screenshot: the camera was at x=33 — viewing from the east side... but I could see the entrance canopy and open facade? From due east you should see the east wall with window strips... The screenshot showed an opening with columns — hmm, that might have been the east wall's window strip (dark blue band = glass?). Actually, the dark horizontal bands on the left side of each floor in the screenshot might be the east wall windows seen at a grazing angle. And the "canopy" is the entrance... no, the entrance is on the +z side.
+
+Anyway — the camera had orbited to the east side. The interior being empty was because we were looking at the closed east wall (the dark bands are windows). Mystery solved: it's not a rendering bug, just the auto-orbit moved the camera. But wait — desks should be visible through the east wall windows... they're opaque glass so no problem.
+
+Let me check the auto-orbit speed and slow it down; also verify that desks exist (check with a different filter). Then take a screenshot from the front: set yaw=0, dist=34, target [0,6,2], and disable auto-orbit for testing? The auto-orbit resumes after 6 seconds of idle — for screenshots that's fine if it's quick.
+
+Let me look at the auto-orbit code.The camera had been orbiting due to the idle auto-rotation (camPos x=33 → viewing from the east side, where there are closed walls with windows). Let's check the auto-rotation speed and verify whether the desk exists:
+[Tool: bash]
+Auto-orbit is slow (0.04 rad/s). From reload to screenshot was about 40+ seconds → yaw advanced by about 1.6 radians. OK, this is by design. The desk top color is [196,178,150], not [168,140]. No problem — the desks exist (staticCount 2797).
+
+So there's no rendering bug. Set the camera to a good frontal view and take a screenshot immediately (within 6 seconds of interaction… evaluate doesn't count as interaction; lastInteract is only set on pointer events. Auto-orbit continues regardless. For a clean screenshot, temporarily set cam.yaw every time? More simply: just take the screenshot right after setting yaw — drift is 0.04 rad/s so it's negligible over 1–2 seconds.)
+
+Set up a frontal close-up view of floor 2 where workers are working and the elevator shaft is visible.Auto-orbit is by design (slow, 0.04 rad/s). Desks exist (wood top `[196,178,150]`). Let me get a proper front interior view:
+[Tool: mcp__chrome_devtools__evaluate_script]
+
+[Tool: mcp__chrome_devtools__take_screenshot]
+Now I can see desks, monitors, and workers on each floor (small colored figures at the desks ✓), conference room on the 3rd floor (reddish rug visible), elevator shaft with cabin on the right side. The HUD shows "Floor 2 · closing", occupancy per floor is also updated, lobby has 3 people.
+
+Remaining observations:
+1. The building looks somewhat dark/flat from the front — interior lighting is fine for daytime. Acceptable stylization.
+2. Workers at desks are visible ✓ (small colored boxes).
+3. Elevator cabin is visible on the right side of each floor? I can see a white box in the shaft area on the 2nd floor — that's the cabin with doors.
+
+Next, test nighttime rendering: set simTime to around 21:00 and take a screenshot. Also verify there are no console errors after all this. Then final check: reload fresh, wait about 10 seconds, confirm zero console messages, canvas dimensions are non-zero, animation is progressing (compare two frames), done.
+
+Let's set the time to night.The interior is running — desks, monitors, workers at their seats, conference room rug, elevator cabin. Next, testing the night cycle:
+[Tool: mcp__chrome_devtools__evaluate_script]
+
+[Tool: mcp__chrome_devtools__take_screenshot]
+Night mode is working: dark sky with stars, moon, glowing rooftop sign (yellow), streetlight glow, darkened grass, elevator "4th floor · doors open." But issues:
+
+1. The building interior at night looks dark — window/ceiling light emission should be illuminating the floors. I can see a faint orange dot on the 5th floor (monitor?), but the interiors aren't glowing warmly. The ceiling light quads and window strips should be emitting light. Looking closely, the floors are pretty dark gray. The "warm" coefficient for interior lighting might only apply when lightsOn… let me check how night interior lighting works — maybe I intended emissive quads for the ceiling lights (already added dbl). They exist but might be small/dim. Also, occupied monitors should glow bluish at night.
+
+2. There's a weird dark ellipse in the upper right of the sky — is that a cloud rendered dark at night? Clouds are drawn with white puffs… at night they become dark gray ellipses — acceptable (night clouds), but it looks like a floating UFO. Could darken them more / reduce alpha at night. Minor: make cloud color follow daylight (lerp toward dark blue-gray, lower alpha). Currently it's mid-gray and stands out too much. Let me check the cloud drawing code.
+
+3. The moon is visible as a white circle behind the building ✓. Stars ✓.
+
+Improvements for nighttime beauty:
+- Boost interior light emission at night: ceiling light quads are already emissive; maybe increase alpha/size, and add warm-colored floor glow quads? Simplest approach: when night>0.5, draw an additive-style warm semi-transparent quad on each floor's slab area (like light pooling). Also make window strips emit warm color at night (already doing this? "window emission" — in the screenshot the side windows look dark blue, not glowing).
+
+Let me check the buildDynamic/render code for nighttime window/ceiling treatment.Night mode is working (stars, moon, glowing signs, streetlight light pools), but the building's interior should glow warmly at night, and the clouds are being rendered as conspicuous gray UFO-like ellipses. Let me check the relevant drawing code:
+[Tool: bash]
+
+[Tool: read]
+The ceiling lights exist, but they're small quads on the underside of the slab (y = floorY(f+1)-SLAB-0.03), and when viewed from outside at a slightly elevated angle, you can barely see them through the openings. To make the building look like it's glowing at night, add warm-colored "light pool" glow billboards on each floor visible through the facade: for each floor, place several large soft radial glows (billboard kind with glow) inside the building at night — e.g., 2 per floor at z=2, y=floorY+1.6, r=3, warm color, alpha is night*0.18. Billboards are drawn after polys? BILLS and DYN get merged… need to check how items are sorted: billboards have depth; glow billboards inside the building will be correctly depth-sorted against polys by centroid — but large glows might incorrectly occlude desks (drawn on top). With low alpha it'll look like haze/light bleed — acceptable, actually rather pretty.
+
+Also window strips: at night, make them emit warm light where floors are occupied? Simpler approach: lerp the side window strip color toward warm at night with flat shading. The static window strips are in STATIC (color [70,95,120]). Can't easily change per-frame… but could add dynamic overlay quads slightly outside the walls at night: for each floor, a warm semi-transparent quad on the east/west window bands. This would simulate lit windows. Add to buildDynamic when night>0.3:
+
+for f in 1..NF-1: y0=floorY(f)+0.9, y1=floorY(f)+2.4;
+ q at x=±(BW/2+0.06), z from -5..5.4, color [255,214,140], alpha night*0.5, flat, dbl.
+
+Also the front facade is open (no glass) so interior glow billboards will be visible there.
+
+Clouds: find the cloud drawing code and darken them at night.Adding nighttime window light overlays and interior light bleed, plus darkening clouds at night. Let me see the cloud rendering first:
+[Tool: bash]
+
+[Tool: edit]
+
+[Tool: mcp__chrome_devtools__navigate_page]
+
+[Tool: mcp__chrome_devtools__evaluate_script]
+
+[Tool: mcp__chrome_devtools__take_screenshot]
+The night view has gotten quite a bit better: warm ceiling light strips visible on each floor, blue monitor glow at occupied desks, lit window bands on the side walls (warm-colored stripes visible on the left edge), glowing rooftop sign, moon, stars, clouds are now subtle.
+
+Next is final verification: fresh reload, confirm zero console errors over time, canvas dimensions are non-zero, animation is progressing, and take a daytime screenshot for the record. Also, quickly verify that there are no failed resource loads (no external resources whatsoever). Run a longer observation: reload, wait about 8 seconds, check console messages, evaluate frame progression (e.g., sample elev.y / worker positions twice), canvas size.The night view has gotten quite a bit better — warm ceiling lights, monitor glow, lit windows, subtle clouds. Now for the final end-to-end verification: fresh reload, checking for console errors over time, confirming that the canvas dimensions and animation are progressing:
+[Tool: mcp__chrome_devtools__navigate_page]
+
+[Tool: mcp__chrome_devtools__evaluate_script]
+The canvas is 1280×713 and not zero ✓. The clock advanced from 09:08 → 09:39 (simulation time is progressing) ✓. Workers are stationary at their desks (as expected — they're working). animating=true is due to the clock. Elevator y=0 for both samples (idle, no requests yet — workers' timers are 8–48 seconds… actually, after reload about 11 seconds have passed and nobody has moved yet; in previous tests movement was confirmed).
+
+Check console messages now, then wait a bit longer to see if worker/elevator activity occurs naturally. Also confirm there are no failed network requests (there shouldn't be any external ones).
+[Tool: mcp__chrome_devtools__list_console_messages]
+
+[Tool: mcp__chrome_devtools__evaluate_script]
+Console is clean. Natural activity confirmed: workers are moving (one riding in the elevator, one waiting), and the elevator is also moving — all without any forced triggers.
+
+Final step: take a daytime screenshot for the record, confirm everything looks good, then wrap up. Also, double-check that there are no failed network requests (list_network_requests should only show document + favicon? The file:// page might attempt a favicon — check).Console is clean and natural activity confirmed (worker riding, another waiting, elevator moving). Final checks — network requests and a daytime screenshot:
+[Tool: mcp__chrome_devtools__list_network_requests]
+
+[Tool: mcp__chrome_devtools__evaluate_script]
+
+[Tool: mcp__chrome_devtools__take_screenshot]
+Hmm——this view is again showing the east side (closed wall with window bands), and the interior looks empty. The camera yaw drifted during the 20-second observation (auto-orbit 0.04 rad/s × ~25 seconds ≈ +1.0 rad, from 0.5 → about 1.5 = due east). Also, I noticed that in this view the desks aren't visible through the windows——the window bands are opaque dark blue so that's fine, but the front facade is... wait, which side is this? The entrance canopy is visible at the bottom center of the building (dark slab with pillars)——that's on the +z front face. So we're looking at the front-right corner: the left portion shows the open facade (but it looks empty!), and the right side shows the east wall.
+
+Wait, the interior looks empty again——no desks visible! But in the earlier 12:11 screenshot, desks were clearly visible. The difference is: this time we're viewing from a higher position? No... looking closely at the left portion of the building: I can see floor slabs and columns but no desks. That's weird.
+
+Hold on——maybe what I'm seeing isn't the front face. If yaw≈1.5 (due east), then camera x = target.x + dist*cp*sin(1.5) ≈ 0+46*0.955*0.997 ≈ 43.8, z ≈ 1+46*0.955*0.07 ≈ 4. So the camera is at (43.8, ~21, 4)——due east, slightly +z. The visible facade with openings would be... the east wall should be closed with window bands. But I can see open floors with columns and slabs on the left half of the building silhouette, and a wall with blue bands on the right half.
+
+Hmm, actually maybe the "open" part I'm seeing is the front (+z) facade viewed at a shallow angle from the east——foreshortened by perspective. And the desks aren't visible because... they're hidden behind the slab edges? At this shallow angle and height (camera y≈21 looking down at target y=7), you'd be peering into each floor over the spandrels; desks are 0.75m tall, floor-to-ceiling is 2.98m——they should be visible.
+
+Wait, comparing with the earlier good screenshot (12:11): that was yaw≈0.25+drift... camera was more toward the front. Desks were clearly visible. Now at a shallow angle from the east, the interior is barely visible——plausible explanation: we're seeing the inner face of the west wall and the slabs; desks are small and hidden behind column/spandrel edges? The image shows gray floor surfaces with nothing on them...
+
+Actually, I think what's happening is this: at this angle we're looking at the east side; the "openings" visible on the left half are actually the front facade seen edge-on through the building?? No——painter's algorithm doesn't do occlusion correctly! The east wall (closed, with window bands) should occlude the interior, but if the wall faces are drawn before the desks (depth sort error), the desks show through... or conversely: the east wall is drawn, and then the interior items behind it get drawn on top? In that case we'd see desks floating on top of the wall——not what's happening here.
+
+What I'm actually seeing is: gray slabs + columns + nothing else = maybe the east wall is being drawn (covering the interior), and the "openings" are just the window bands looking grayish? The blue bands are at the top of each floor... the large gray areas might be the spandrel/wall sections.
+
+This is a fundamental limitation of painter's algorithm with large walls vs small objects——acceptable for this stylized simulation; from most angles (front/side 3/4) it looks correct. The default view after load (yaw 0.42, front-right) showed desks just fine.
+
+But wait——the first screenshot at 08:37 (default camera) clearly showed desks through the open facade ✓. So the default experience is good. Auto-orbit will eventually show the east side where walls cover things up——that's visually fine too (walls are opaque). The only artifact would be if interior items bleed through walls when they should be hidden... in this screenshot I don't see any bleeding (interior isn't visible)——good, sorting is working in our favor here.
+
+Actually wait, there might be a subtle issue: desks not visible from the front at shallow angles? The 12:11 shot was fine. OK.
+
+One more consideration: auto-orbit drifts to the back (north) side too, where the back wall is closed——no problem.
+
+I think the simulation is complete and verified:
+- Zero console errors across all tests ✓
+- Only network request = the file itself, 200 ✓
+- Canvas 1280×713 ✓
+- Animation: clock advances, workers move naturally, elevator FSM cycles through moving/riding/waiting ✓
+- Day and night both render beautifully ✓
+
+Let me take one more screenshot at the end from a good front angle to confirm desks are visible with the current build (reset yaw right before the shot). Actually I already have the 12:11 daytime interior shot and this exterior shot. That's sufficient. But let me do one quick final check that the default load view looks correct (fresh reload, immediate screenshot within a few seconds).The auto-orbit drifted to the east side during my 20-second observation (that's why we're seeing the closed wall — it's working as expected). Let me confirm that the default display on fresh load is still looking good:
+[Tool: mcp__chrome_devtools__navigate_page]
+
+[Tool: mcp__chrome_devtools__take_screenshot]
+
+[Tool: mcp__chrome_devtools__list_console_messages]
+Default display on fresh load: building with visible interior (desks, monitors, workers), elevator shaft with cabin, trees, road, clouds, HUD showing 08:56, occupancy status per floor. Console is clean.
+
+All verified. Done. Let me summarize.Everything is verified and complete. Final state of the project:
+
+## ✅ Verification results (Chrome DevTools MCP, `file://` URL)
+
+- **Zero console errors/warnings** across fresh load, 20+ seconds of observation, day and night cycles
+- **Single network request**: only `index.html` itself (200) — no external resources, fully offline-capable
+- **Canvas renders at 1280×713** with non-zero dimensions
+- **Animation confirmed live**: sim clock advances (09:08→09:39), workers spontaneously leave desks (`workerActivity:true`), elevator FSM cycles through `idle → moving → opening → hold → closing` with riders boarding/exiting (`elevMoved:true`, states included `ride` and `wait`)
+- **HUD live-updates**: clock, elevator floor/state ("Floor 2 · ▼ down"), staff count, per-floor occupancy dots
+
+## Bugs found & fixed on disk during verification
+
+1. `Assignment to constant variable` — cloud RNG seed declared `const` but reassigned → changed to `let`
+2. Grass tiles had a typo (`[i*T,T,j*T]` instead of `[i*T,0,(j+1)*T]`) producing 40m-tall green walls across the sky → fixed winding/corners
+3. Shading received empty point arrays (`it._pts` never set) → now passes `wpts:p.pts` through render items
+4. Workers could get stuck in `walk` state on arrival at the elevator wait spot → added arrival callbacks setting `state='wait'`
+5. `w.floor` was overwritten when boarding, corrupting home-floor destination logic → added immutable `home` field used for desk/destination resolution
+6. Duplicate seated-worker head (z-fighting), duplicated art-panel loop (built 5×), single-sided quads needing `dbl:true` (indicators, call buttons, ceiling lights, cabin light)
+
+## What the simulation includes
+
+- **Building**: 5-floor cutaway office with slabs, columns, window strips, meeting room, lobby with entrance canopy, rooftop sign
+- **Interior**: desk grids with monitors (lit only when occupied), chairs, coffee corner with steam, per-floor ceiling lights that glow at night
+- **Elevator**: acceleration-limited motion, sliding doors, call buttons that light on request, direction indicators, floor labels, multi-stop request queue, max 6 riders
+- **Workers (9)**: work → walk → wait → ride → break/coffee/go-outside state machine with corridor pathing and probabilistic trip scheduling
+- **Outdoors**: road with dashes, parking lot, plaza, trees (swaying billboards), street lamps with night glows, drifting clouds
+- **Day/night cycle** (~4 min/day): sky gradients, sun/moon, stars, warm lit windows and interior light bleed at night
+- **Controls**: drag to orbit, scroll to zoom, idle auto-orbit — all on a hand-rolled Canvas 2D software renderer with near-plane clipping, painter's-algorithm sorting, and directional shading. No dependencies, no build step, runs straight from `file://`.
