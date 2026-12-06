@@ -22,5 +22,53 @@
       "parameter_count": 27000000000,
       "parameter_source": "https://huggingface.co/ukisai/Swift-1.5-Qwen3.8-27B-GGUF"
     }
+  },
+  "omlx": {
+    "caveling-2-mini-oQ4e": {
+      "active_parameter_count": 3400000000,
+      "model_family": "Inkling 2 Mini",
+      "model_variant": "Caveling 2 Mini",
+      "parameter_count": 26400000000,
+      "parameter_source": "https://huggingface.co/caveman-so/caveling-2-mini",
+      "quantization": "oQ4e"
+    },
+    "Agents-A1-MTPLX-Q4": {
+      "active_parameter_count": 3000000000,
+      "model_family": "Agents-A1",
+      "model_variant": "Agents-A1 MTPLX",
+      "parameter_count": 35000000000,
+      "parameter_source": "https://huggingface.co/wang-yang/Agents-A1-MTPLX-Q4",
+      "quantization": "Q4"
+    },
+    "gemma-4-26B-A4B-it-QAT-MLX-4bit": {
+      "model_family": "Gemma 4",
+      "model_variant": "26B A4B IT QAT",
+      "parameter_count": 26000000000,
+      "parameter_source": "https://huggingface.co/mlx-community/gemma-4-26B-A4B-it-qat-4bit",
+      "quantization": "4-bit QAT"
+    },
+    "Inkling-2-Mini-oQ4e-mtp": {
+      "active_parameter_count": 3400000000,
+      "model_family": "Inkling 2 Mini",
+      "model_variant": "Inkling MTP",
+      "parameter_count": 26400000000,
+      "parameter_source": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
+      "quantization": "oQ4e"
+    },
+    "Qwen3.8-27B-oQ4e-mtp": {
+      "model_family": "Qwen3.8",
+      "model_variant": "Qwen3.8",
+      "parameter_count": 27000000000,
+      "parameter_source": "https://huggingface.co/Qwen/Qwen3.8-27B",
+      "quantization": "oQ4e"
+    },
+    "Qwen4-35B-A3B-MLX-3bit-32GB": {
+      "active_parameter_count": 3000000000,
+      "model_family": "Qwen4",
+      "model_variant": "35B A3B",
+      "parameter_count": 35000000000,
+      "parameter_source": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+      "quantization": "3-bit MLX"
+    }
   }
 }
