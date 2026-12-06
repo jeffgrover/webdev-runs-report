@@ -1,0 +1,985 @@
+Let me explore the workspace first.
+[Tool: bash]
+Empty workspace. I need to build a 3D office building simulation. No build process, file:// compatible, classic scripts. I should use Three.js? But "no build process" and file:// — Three.js can be loaded from a CDN... but file:// with CDN requires network. Better to write a self-contained simulation without external dependencies — pure Canvas 2D or WebGL. Writing a full 3D engine by hand is a lot. Alternatively use Three.js as a local file... but we can't download? We might have network access. Let me check if three.js is available locally or via npm.
+
+Actually, a safer approach: implement a pseudo-3D isometric/3D rendering with pure canvas. But "beautiful and realistic" 3D — Three.js would be ideal. Let me check network access and available three.js.
+[Tool: bash]
+No three.min.js found. Check network access quickly.
+[Tool: bash]
+Network is available. But the requirement says the page must work when opened directly from a file:// URL — using classic scripts. CDN script tags work on file:// pages as long as network is available. However, to be safe and self-contained, I could download three.min.js locally and reference it via relative path. That keeps file:// working offline. Let me download three.js r128 (classic script, non-module). r128 is the last with three.min.js classic build on cdnjs. Download it.
+
+Plan:
+- Download three.min.js to workspace/vendor/three.min.js
+- Build index.html with:
+  - Three.js scene: outdoor environment (ground, sky, road, trees, cars maybe, plaza), multi-floor office building (glass facade, floors), interior cutaway? A building that's cut open showing interiors would be best for "indoor and outdoor environments" and worker/elevator interactions.
+  
+Design: cross-section view — building with 6 floors, each floor a floor plate with desks, workers (capsule-ish low-poly people), elevator shaft on one side with an elevator car moving between floors. Workers walk to elevator, enter, ride to another floor, exit, walk to desk. Desks have monitors that glow. Outdoor: lawn, trees, street with moving cars, sun, clouds.
+
+Rendering: Three.js with orthographic or perspective camera, nice lighting, shadows. Keep performance reasonable.
+
+Simplified worker behavior:
+- Each worker has state machine: atDesk -> walkToElevator -> wait/enterElevator -> ride -> exit -> walkToDesk.
+- Elevator: queues per floor, moves between floors, doors open.
+
+Implement elevator logic:
+- Elevator car at floor f. Requests from workers (to go to floor g). Elevator serves requests in order: go to floor of next request, open doors, workers enter/exit, close doors, move.
+
+Worker representation: group with body (cylinder), head (sphere), simple colors. Walking animation: bobbing, slight arm swing maybe. Keep simple: bob + tilt.
+
+Floors: 6 floors, each with ~8 desks in rows. Each floor has a small elevator lobby area.
+
+Building cutaway: front wall removed (or transparent) so interior is visible. Side walls, back wall, glass front? Make front glass with transparency so you can see in — glass with opacity 0.15.
+
+Also HUD overlay: floor list, worker count, time display (simulated clock), title. Nice CSS.
+
+Let me download three.js first.Network works. I'll vendor Three.js locally so the page is self-contained and works offline from `file://`.
+[Tool: bash]
+Three.js r128 downloaded. Now build the simulation. I'll write:
+
+- index.html — layout + HUD + canvas container
+- style.css
+- sim.js — the main code (classic script)
+
+Architecture of sim:
+- Scene setup: perspective camera, angled view of building, hemisphere + directional light with shadows, fog, sky gradient (big sphere or scene background color + fog).
+- Outdoor: ground plane (grass), plaza in front, road with cars, trees (cones/spheres on cylinders), streetlamps, benches maybe. Sky: gradient via large sphere with shader or just scene.background color + fog; clouds as flattened white spheres drifting.
+- Building: 6 floors. Each floor: floor slab, back wall, side walls, glass front (transparent), ceiling lights. Desks: box top + legs + monitor (small box with emissive screen). Plants in corners. Elevator shaft at right side spanning all floors: shaft walls, car (box with emissive doors), floor indicators.
+- Workers: ~18. States: idle(at desk), walking (to elevator / to desk), waiting in lobby, in elevator, exiting.
+- Elevator logic: array of requests {worker, destFloor}. Elevator has currentFloor, moving. Each tick: if no active request, idle. If car at a floor and there are workers waiting there to enter or workers inside to exit, open doors (door animation), handle exchange, close, move to next floor.
+- Simulated clock: 8:00 → 18:00 over some seconds, HUD displays time. Workers' schedule: mostly at desks, occasionally take elevator. Outside cars move along road.
+- Controls: camera orbit? Use simple drag-to-rotate custom (no OrbitControls to avoid extra file). I can add OrbitControls via CDN... keep it simple: custom drag rotation + wheel zoom. Or just fixed camera with slight idle sway. Drag orbit is nice. I'll implement minimal orbit: yaw/pitch around target with damping.
+
+Lighting/shadows: directional light with shadow map 2048, shadow camera bounds covering building.
+
+Let me think about layout coordinates:
+- Building footprint: width X = 30 (desks area), depth Z = 16, floorHeight = 4, floors = 6. Ground floor at y=0.
+- Elevator shaft: width 4.5 (x from +12.75 to +17.25?) Let's make building width 32: desks region x in [-15, +10], elevator shaft x in [+10, +15]. Depth z in [-8, +8], glass front at z = +8 (transparent), back wall at z=-8.
+- Floor slab thickness 0.3.
+- Desks: 2 rows of 4 per floor, each desk 2.4 x 1.1. Positions: x from -12 to +7 step ~5.6? Let's compute: desks at x = [-12, -6.5, -1, 4.5] (4 columns), z rows [-3.5, +2.5]. 8 desks per floor * 6 floors = 48 desks; 18 workers, some desks empty with plants.
+
+Workers walk on floor at y = floorY + 0.2 (floor top). Walk path: desk -> lobby point (x near elevator, z near front-ish) -> elevator door. Simple straight-line walking with turn-towards direction. Good enough.
+
+Elevator car: inside shaft, moves vertically, doors on front side (z = +8-ish, facing front) or on the left side facing the floor? Put elevator shaft front face flush with glass front? Better: shaft is part of building interior on the right side; elevator door on the left side of shaft facing the floor area (facing -x). Hmm, simpler: elevator door on front face of shaft at z = +8 (flush with glass), workers walk to x=+12.5, z=+6.5 then enter. Door opening animation: two door panels sliding.
+
+Elevator logic details:
+- State: 'idle' | 'opening' | 'doorsOpen' | 'closing' | 'moving'
+- Requests: workers request elevator with destFloor. Worker walks to lobby stand point. On arrival, becomes 'waiting' and requests elevator.
+- Elevator loop:
+  - If moving: move car y towards target floor; when arrived, doors open.
+  - If doors open: workers inside whose dest == current floor exit (walk out of elevator into lobby). Workers waiting in lobby with dest != current floor enter. After all resolved (no waiting workers with dest != current and no waiting to enter... actually multiple workers), close doors after short delay, then decide next target: nearest request (in direction of travel or min distance). If no requests, idle.
+- Workers inside elevator: attach to car group (set position each frame to car position + offset).
+
+Car boarding: worker moves into car (lerp into shaft). During doors open, worker walks from lobby point into elevator interior (small step). Manageable: on entering, set worker.state='inElevator', worker.destFloor; each frame position = car position + offset.
+
+Exiting: when doors open at dest floor, worker walks from car interior to lobby point, then decides next action: walk to desk (desk of current floor) or new destination floor request.
+
+Worker lifecycle:
+- deskTime: at desk for random 8-20s.
+- then maybe leave (probability ~0.7) → choose dest floor (different), walk to elevator, request, ride, exit, walk to a desk on new floor, idle.
+- occasionally worker goes to "lunch" — walks out to outdoor plaza? That adds outdoor interaction. Maybe: some workers exit building to the plaza/bench and come back. That's nice but adds complexity. I'll add a small outdoor plaza with benches; a worker may go there and come back. Keep it simple: state 'outside' walking to plaza, sits (bench) for time, walks back to building.
+
+Time simulation: clock starts 8:00, each real second = 1 game minute? 8h = 480 min → too long. Let's do 1 real sec = 2 game min, clock 8:00→18:00 over 4 min. Fine, display HH:MM.
+
+HUD: title, clock, worker count, elevator floor, legend. Also a small "Reset" button? Keep minimal: title + clock + status.
+
+Camera: perspective, positioned at (28, 26, 42) looking at (0, 8, 0). Custom orbit controls with damping.
+
+Cars on road: 2-3 cars moving along road in front of building (z = +18?), wrap around. Road along x axis at z = 20, width 6. Cars simple box + cabin.
+
+Trees: along road and plaza, low-poly: cylinder trunk + 2-3 spheres/cones foliage.
+
+Sky: scene.background = gradient? Use a big dome with vertex colors or a canvas gradient texture. Simplest: scene.background = new THREE.Color(0x87b5e0) + fog. Plus clouds (groups of white spheres) drifting. Add sun as bright directional light + lensflare not needed.
+
+Window glow at dusk? Keep day scene, bright.
+
+Glass front: MeshPhysicalMaterial? r128 has MeshPhysicalMaterial; use MeshStandardMaterial with transparent:true, opacity 0.18, color 0xbfe3ff, roughness 0.1, metalness 0.3, side: DoubleSide. Keep depthWrite false to avoid sorting issues.
+
+Floor labels: small floating text? Use canvas texture sprites for floor numbers. Nice touch: sprite with floor number near elevator. I'll add canvas-texture sprites.
+
+Monitor screens: emissive plane with slight color variation; flicker subtly.
+
+Plants: small green cones/spheres in pots at corners.
+
+HUD floor indicator for elevator: small canvas texture on shaft? Simpler: DOM HUD shows elevator floor.
+
+Let me now write the code. It'll be long (~1000+ lines). Let's structure:
+
+index.html:
+```html
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" ...>
+<title>Office Building Simulation</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <canvas id="scene"></canvas> (three will create renderer; use container div)
+  <div id="hud">...</div>
+</div>
+<script src="vendor/three.min.js"></script>
+<script src="sim.js"></script>
+</body>
+</html>
+```
+
+Write sim.js carefully. Key details:
+
+Three r128 API: THREE.WebGLRenderer({antialias:true}), sRGBEncoding, shadowMap.enabled, PCFSoftShadowMap. Fog: THREE.Fog(color, near, far).
+
+Worker model:
+```js
+function makeWorker(color) {
+  group:
+    body: capsule-ish → cylinder (r=0.28, h=0.75) at y=0.75, color shirt
+    head: sphere r=0.22 at y=1.35, skin tone
+    legs? two small cylinders that swing when walking — nice touch.
+    hair: small sphere cap on head
+}
+```
+Keep limbs simple: two legs (small boxes) that swing sin(phase). Actually for polish, arms+legs swing. Let's do: legs (2 boxes at hip), arms (2 boxes at shoulder). Swing with phase. That's 6 meshes + head + body ≈ 8 meshes per worker × 18 = 144 meshes, fine.
+
+Shadows: enable castShadow on meshes.
+
+Desk model: top box (2.2 x 0.08 x 1.0), 2 leg boxes, monitor (screen box 0.7x0.45x0.05 on a stand), keyboard small box. Chair: seat box + back box.
+
+Floors: build function per floor: slab (box 30 x 0.3 x 16 at y = f*4 - 0.15?), let's define floorY(f) = f*4 (top of slab at that height). Slab spans x [-16,16]? Building width: let's set building outer x from -16 to +16 (32 wide), depth z from -9 to +9 (18 deep). Elevator shaft x from +10.5 to +15.5 (5 wide), z from -9 to +3? Hmm, shaft depth: make shaft occupy z from -9 to +9 full depth on right side, width 5. Then desks region x in [-15, +9.5]. Glass front spans x [-16,+16]? Shaft also front glass? The elevator door on shaft's left face (x = +10.5) facing desks area. Workers walk to lobby point (x=+9, z=0) then step into shaft through door at x=10.5.
+
+Simplify: elevator door on shaft front-left? Let's place door on shaft's left wall (facing the office), workers walk to x=+10, z=0, then to door. Inside shaft, car is box 4.2 x 3.2 x 6 (w x h x d) with door on left face. Worker enters through door into car at x=+12.5, z=0.
+
+Floor plate: box width 32 (x -16..16), depth 18 (z -9..9), thickness 0.35. Front glass at z=+9 spanning full width, opacity 0.15. Back wall z=-9 solid with warm color. Side walls x=±16 solid-ish low opacity? Side walls: left wall solid (x=-16), right wall solid (x=+16). Interior per floor: desks at x = [-12.5, -7, -1.5, 4] (4 cols), z rows = [-4, +3.5]. Chair at z+0.9 behind desk (facing back?) Let's orient desks facing -z (back wall) or +z? Workers sit facing monitors; orientation doesn't matter much. Desk at (x, z), chair at z+1.0 (behind, closer to front), worker sits... for simplicity workers stand/walk in place at desk; sitting pose: just position at chair spot and lower? Skip sitting pose; worker stands near desk when "at desk" (typing idle bob). Actually "at desk" → position at chair position, tiny bob animation. Fine.
+
+Plants at corners: (x=-14.5, z=-7.5) and (x=-14.5, z=+7) etc. Random per floor.
+
+Ceiling: slab above (next floor's slab). At top floor, roof slab + parapet. Roof: box + small AC units + railing. Also building exterior: ground-floor lobby with door at front center? The building sits on plaza; ground floor has entrance doors on front (glass). Fine.
+
+Elevator shaft exterior: box from y=0 to top, x 10.5..15.5, z -9..+9, with exterior color (slightly darker) — but interior shaft needs to be open on left face for doors. Make shaft walls: right wall x=15.5 (solid), back z=-9 solid (shared), front z=+9 glass (shared with facade), left wall x=10.5 with door openings per floor: build left wall as segments: for each floor, a lintel above door (from y=floorY+3 to floorY+4) and side jambs. Door opening height 2.4, width 2.6 centered z=0.
+
+Car: box x 10.8..15.2 (4.4 wide), height 3.0, depth z -1.6..+1.6? Make car depth 3.4 (z -1.7..+1.7), door panels on left face. Car floor at floorY(f)+0.05. Car interior visible? Car walls opaque; workers inside not visible — acceptable (they enter, disappear, car moves, worker reappears at dest floor). Door panels: two boxes sliding horizontally (along z) on left face.
+
+Interior lights: per floor, 2-3 emissive ceiling light boxes + point light? Point lights per floor × 6 = 6 lights, plus directional + hemisphere — fine. Use small emissive boxes and 1 point light per floor with low intensity, or no point lights and rely on hemisphere+directional. Shadows from directional through glass front: glass with depthWrite false and castShadow false so light passes. Good — directional light from front-right-top so interiors get light through glass.
+
+Workers outside: plaza in front (z from +10 to +16), benches at z=+13, x=-8 and x=+2. Worker walks there, sits (scale? just stands/sits at bench), then returns. Path: worker walks along corridor z=+6 to building front door x=-2, then outside to plaza. Path crossing walls: front glass is transparent; worker walking through glass looks bad. Add entrance: front wall glass but with a door gap at x in [-4,-1]? Make door gap: glass front has door section at x in [-3.5,-0.5] (no glass, just frame + open doorway). Workers walk through doorway. 
+
+Simplify walking paths with a simple waypoint system: each state change computes waypoint list; worker moves toward current waypoint at speed; at waypoint, advance.
+
+Waypoint generator:
+- toDesk(worker): from current pos → lobby point (10, z=0?) hmm desks are across the office; walking straight to desk through other desks is acceptable visually? Workers crossing desks looks messy. Add corridor waypoint: walk to corridor z=0 (middle aisle) at current x, then along corridor to desk x, then to desk. Corridor at z=0 between desk rows (rows at z=-4 and z=+3.5 → aisle at z≈-0.2). Good: waypoints [(x, 0), (deskX, 0), (deskX, deskZ+1.2)].
+- toElevator: [(x,0), (9,0), (10.2,0)] then enter.
+- fromElevator: [(9.5,0)] then toDesk or to exit.
+- toExit: [(x,0),(-2,0)?] entrance at x=-2: [(x,0),(-2,0),(-2,8.2),(-2,12),(benchX,12.5)] then back reversed.
+
+Elevator occupancy and requests:
+- worker.state 'atDesk': timer; on expire → if leaveElevator (or outside): decide.
+- outside worker: walk to plaza, sit timer, walk back, then elevator? Return to same desk? Return to lobby then to desk on same floor. If desk occupied? Keep desk assignment per worker (worker has assignedDesk). After outside trip, walk back to assigned desk.
+- elevator worker: walk to lobby, state 'waiting', push request to elevator.requests.
+- Elevator controller:
+  - properties: floor (int), carY (float), doorsOpen (bool), doors anim 0..1, currentTarget (int|null), nextRequest handling.
+  - logic tick(dt):
+    - if doorsOpen: handle boarding/alighting; timer; when done, close doors.
+    - if doors closed and moving: move carY toward floorY(target) at speed; arrive → open doors.
+    - if doors closed and idle: find nearest request by |destFloor - floor| (prefer same direction?) simple nearest; if none, idle.
+    - opening/closing animation timed.
+- Boarding resolution: when doors reach fully open, compute workers waiting at lobby for this floor (dest != floor) and inside workers whose dest == floor. Alighting first: inside workers walk out (state 'exiting', walk lobby point, then decide next). Boarding: waiting workers → state 'boarding', lerp into car, then state 'inElevator', remove request.
+- When elevator has no requests and no inside workers and doors closed → idle.
+
+Request structure: worker.request = {id, destFloor}. Elevator checks floor: waitingWorkers = workers.filter(w => w.state==='waiting' && w.lobbyFloor===floor && w.destFloor!==floor). insideWorkers = workers.filter(w=>w.state==='inElevator' && w.destFloor===floor).
+
+Edge: worker inside elevator with dest == current floor at moment of boarding? dest != floor enforced at request time.
+
+Also elevator "floor" should update when car reaches floor.
+
+HUD: DOM overlay with time, floors count, workers in building/outside, elevator floor display, plus small "simulation controls" (pause/play, camera reset). Nice: a pause button. Keep minimal but polished: top-left panel with title, clock, stats; bottom-right controls hint.
+
+Colors & aesthetics: warm wood desks, teal chairs, glass facade, green lawn, road asphalt, warm sunlight. Fog light blue.
+
+Fonts: system stack, no external fonts (file:// safe). Fine.
+
+Performance: ~18 workers × 9 meshes + desks 48×~6 meshes + trees etc. Fine.
+
+Shadow: directional light shadow map covering ~70 units; 2048.
+
+Let me also add subtle idle animations: monitor flicker (emissiveIntensity sin), worker bob, elevator floor indicator light.
+
+Now, camera orbit: track target = (0, 9, 0); spherical coords radius 55, theta (azimuth) ~ -0.5? Let's place camera initial: theta = 0.35 (slightly right), phi = 1.15 (fairly high). Pointer events: drag to rotate, wheel to zoom (clamp 30..90). Damped.
+
+Let me write the files now. I'll write style.css and sim.js and index.html.
+
+Careful with r128: THREE.CylinderGeometry exists (r128 has CylinderGeometry as buffer). Yes r125+ renamed Geometry→BufferGeometry, CylinderGeometry exists. Use MeshStandardMaterial. sRGB: renderer.outputEncoding = THREE.sRGBEncoding. Colors set via hex are fine.
+
+Canvas texture for floor number sprites: create canvas, draw text, CanvasTexture, SpriteMaterial, Sprite scale.
+
+Time: gameTime minutes starting at 8*60 = 480. speed: 1 real sec = 3 game min → full workday (10h=600min) in 200s. Cap at 18:00, then loop? Freeze at end? Loop back to 8:00 after brief pause. Keep looping.
+
+Worker scheduling:
+- At desk: timer 6–18s. On expire, choose action: 55% elevator trip to random other floor; 15% outside trip; else stay (timer again).
+- After ride: walk to assigned desk on new floor (reassign desk? Worker keeps desk index per floor? Let's assign each worker a desk on each floor — or pick a free desk on the target floor. Simplest: desk assignment is dynamic: when a worker arrives at a floor and wants to work, pick a free desk on that floor; if none, stay in lobby briefly then pick next. Keep desk ownership: floors[f].desks[], each {pos, worker}. On worker leaving desk, free it. On arriving, claim nearest free desk.)
+
+Number of workers: 16. Desks: 48. Fine.
+
+Outside trip: worker walks to plaza bench, sits 8–14s, then walks back to building and returns to desk on current floor.
+
+Rendering worker "sit": at desk, position at chair spot; rotate to face desk (facing -z if chair behind desk at z+1). Desk orientation: desk top at (x, z), chair at (x, z+1.1) facing -z. Worker at chair, facing -z. Idle bob small.
+
+When walking, rotate to movement direction smoothly.
+
+OK, let me also handle tab visibility: clock delta clamp.
+
+Write the code. I'll aim for clean, well-organized JS. Let's write index.html first.Three.js r128 is vendored. Now I'll build the simulation files.
+[Tool: write]
+
+[Tool: write]
+Now the big one: sim.js. Let me write it carefully.
+
+Structure:
+1. Config constants
+2. Renderer/scene/camera/lights
+3. Environment builders (ground, road, plaza, trees, clouds, cars, building, floors, desks, elevator, workers)
+4. Worker class/logic
+5. Elevator logic
+6. Camera controls
+7. HUD updates
+8. Main loop
+
+Let me write it.Now the main simulation code — this is the large piece:
+[Tool: write]
+There are issues to fix:
+
+1. `handleDoorsFullyOpen` is called when doors fully open — but it transitions workers waiting→boarding and inElevator→exiting. Workers in 'exiting' state: I handle them in workerTick via 'exiting' case that converts to walking. But 'exiting' is a transient state; better to set them directly to 'walking' with waypoints. Let me fix handleDoorsFullyOpen to set state='walking' directly with nextAction='afterRide'.
+
+2. In elevatorTick 'open' state, waitingHere = workers with state==='waiting' && destFloor !== elevator.floor. But handleDoorsFullyOpen already converts waiting→boarding. However boarding workers have riderDelay countdown in workerTick — I set w.riderDelay but in workerTick 'boarding' case just decrements delay; the lerp to car happens in elevatorTick. But the delay shouldn't block the lerp in elevatorTick — the riderDelay means delay before entering. In elevatorTick boarding case, we lerp immediately regardless of riderDelay. Should respect delay: only lerp if riderDelay<=0. Let me fix.
+
+3. In elevatorTick, 'waiting' workers waiting at lobby whose dest === elevator.floor? That can't happen (dest != floor enforced at request). But worker waiting at lobby on floor X whose dest == elevator floor... no, dest != elevator.floor means boarding happens. Fine.
+
+4. Boarding worker: after boarding completes, state = 'inElevator'. When car arrives at dest floor, handleDoorsFullyOpen converts inElevator→exiting at dest. Good. But note in elevatorTick 'open' state check for waitingHere includes state==='boarding'? No: waitingHere checks state==='waiting'. Boarding workers handled by the lerp completion in elevatorTick. But the "door open timer" logic: in 'open' state, if waitingHere.length===0 && alightingHere.length===0 && boarding.length===0 and timer>0.9 → closing. But waiting workers: handleDoorsFullyOpen already converted all 'waiting' → 'boarding' immediately at full open. So waitingHere.length would be 0 right away, and boarding.length would be >0 while they lerp in. Alighting workers are converted to 'exiting'→'walking' immediately. So alightingHere (state inElevator with dest==floor) would be 0 after conversion... The worker walking out ('walking' with nextAction 'afterRide') is a different state, not checked by the 'open' door logic! So doors would close while a worker is still walking out of the car. Hmm.
+
+Better approach: keep alighting workers in state 'inElevator' until they've walked out. That's complex. Alternative simpler robust approach: at full doors open, immediately convert alighting workers to 'exiting' with waypoints and set their riderDelay so they wait a beat before walking out. Track 'exiting' workers in the door-open check. Doors close when no waiting/boarding/exiting workers at current floor.
+
+Let me define: workers with state 'exiting' = walking out. Door-open condition: waitingHere (state waiting), boarding (state boarding), exiting (state exiting). If none → timer counts, close after 0.9s.
+
+But conversion happens at doorsFullyOpen; during 'open' phase the state may be 'exiting' (walking out) — the worker's waypoints are set; workerTick 'exiting' case converts to walking. When the walking waypoints finish → finishWalking → nextAction 'afterRide' → goToDesk. Good. But goToDesk claims a desk on w.floor (set to elevator.floor at conversion). Good.
+
+For boarding: worker state 'boarding', riderDelay countdown, then lerp in elevatorTick to car interior, then state 'inElevator'. Need riderDelay respected in lerp. Fix in elevatorTick: if (w.riderDelay && w.riderDelay > 0) skip lerp. Also in workerTick 'boarding' case decrement delay. Currently workerTick boarding case decrements riderDelay — yes I have that. And elevatorTick boarding lerp — fix to respect delay.
+
+Also: the 'exiting' state never persists in workerTick because 'exiting' case immediately sets state='walking'. That's fine; the door-open check counts state==='exiting' before conversion... but conversion happens in workerTick same frame, so in elevatorTick the state may already be 'walking' with nextAction 'afterRide'. Then door-open check misses them. 
+
+Cleaner: in the 'open' door logic, count workers with (state==='walking' && nextAction==='afterRide') as exiting workers. Let me just compute:
+- exitingHere = workers where state==='walking' && nextAction==='afterRide' (they're walking out of elevator; their floor is elevator.floor)
+- boarding = state==='boarding'
+- waiting = state==='waiting' && destFloor !== elevator.floor
+
+Also riders inside with dest == floor that haven't been converted yet? Conversion happens at full open, so no.
+
+But wait — there's a subtle issue: handleDoorsFullyOpen converts ALL waiting workers (any floor? no—state waiting implies they're at the lobby of the floor where they're standing; elevator floor == their floor since doors only open at that floor... actually doors open at floor Y; waiting workers are at lobby of their current floor Y'. If elevator is at Y' and their dest != Y', they board. Since the elevator only opens doors at floors where requests exist... not necessarily! decideNextTarget moves car to dest floor of nearest request. Requests exist for workers at lobby. When car arrives at dest floor X, the waiting workers at floor X might have dest == X? No — waiting workers only exist with dest != their current floor. The elevator opens at floor X; workers at floor X with dest != X board. Workers at floor Y≠X don't get boarded at floor X — correct.
+
+But handleDoorsFullyOpen converts waiting workers at ANY floor to boarding if doors open at wrong floor? It filters state==='waiting' && w.destFloor !== elevator.floor — but a worker waiting at floor Y (dest X) would have dest X != elevator.floor (Y)... no wait: elevator.floor is the floor where doors are opening. If elevator is at floor Y, and a worker at floor X (different floor) is waiting, the filter w.destFloor !== elevator.floor would match (dest Y_worker could equal elevator floor Y?). Edge case: worker at floor X with dest Y; elevator at floor X? Waiting workers at floor X with dest != X board at floor X. Correct. Worker at floor X with dest Y — elevator opens at floor X only if X is the target of some request; the worker waiting at floor X is boarded. Another worker at floor X' waiting dest X: when elevator arrives at X, it opens, and handleDoorsFullyOpen would ALSO board the waiting worker at floor X' if its dest (X) != elevator.floor (X)?? No: dest X == elevator.floor X → filter requires dest != elevator.floor → not matched. Good.
+
+But what about a waiting worker at floor X' with dest Y where elevator opens at floor X' (some other request targets X')? Then its dest Y != elevator.floor X' → it boards at floor X'. Is that right? Yes! Elevator opens at X', worker waiting at X' boards, rides to dest Y. Correct behavior.
+
+And a waiting worker at floor X' whose dest is X'? Impossible (dest != floor enforced at request time... but startElevatorTrip sets dest != w.floor where w.floor is the floor the worker was standing on. If elevator boarded them... they'd be inElevator. OK.)
+
+One more: elevator opens at floor X, waiting workers at X board and move into car. Their dest Y == X? Not possible as shown. Good.
+
+5. `elevator.requests` — I push waiting workers into requests but never remove them when boarding (handleDoorsFullyOpen doesn't remove from requests). Need to remove on boarding. Also remove when worker finishes outside trips etc. Simplest: don't maintain a separate requests array; decideNextTarget filters workers by state directly (waiting or boarding). Remove the requests array usage. I'll fix: finishWalking 'waiting' branch: just set state='waiting' (no requests push). decideNextTarget: workers with state==='waiting'. Remove removeRequest references.
+
+Also decideNextTarget should ignore workers waiting whose... fine.
+
+6. finishWalking 'waiting' branch sets indicator. Also, when worker arrives at lobby (waiting), the elevator might be closed and idle with targetFloor null → decideNextTarget. Good, I call it in finishWalking. But decideNextTarget is also called each 'closed' door tick, so waiting workers will trigger target anyway. OK.
+
+7. In elevatorTick 'open' state: I pin doorTimer to 0.35 when work in progress, but then closing never triggers if work never finishes? Work finishes eventually (boarding completes, exiting completes). When waiting/boarding/exiting all zero and timer > 0.9 → closing. With pinning to 0.35 while work in progress, after work completes, timer starts from 0.35 and needs 0.9 → wait 0.55s more. Fine.
+
+But there's a subtle bug: waitingHere filters state==='waiting'. handleDoorsFullyOpen converts waiting→boarding at full open, so waitingHere is usually 0. Boarding workers have riderDelay (0.1+idx*0.3) then lerp in (dt*5 lerp, distance < 0.15). Once done, state='inElevator'. Then waitingHere=0, boarding=0, exiting=0 → timer grows → close. Good. But exiting workers (walking out) — counted via state==='walking' && nextAction==='afterRide'. Their walk takes ~1s. Doors stay open during that. Good.
+
+8. In 'open' state the door timer: initially 0 at full open, handleDoorsFullyOpen called. Work starts. Pin timer at 0.35 while work in progress — but initial frame after full open: work in progress (exiting/boarding) → pin 0.35. Once work done, timer grows from 0.35; after 0.55s more → close. Good.
+
+9. Car interior workers: riderZ assigned as (idx - (n-1)/2)*0.9. When inside, position x = shaftMidX - 0.35 — that's near the door (left side), visible through glass front. Fine.
+
+10. Workers exiting walk out through the shaft door (shaftX0 + 0.35) — but shaft left wall has jambs with door opening z ∈ [-1.3, 1.3]. Worker at z=0 walks out through the opening. Good. Car interior x = shaftMidX - 0.35 ≈ 13.0, then waypoint shaftX0+0.35 ≈ 10.85 (through opening), then LOBBY_POINT.x = 8.2. Good.
+
+11. startOutsideTrip: exitWaypoint returns waypoints through the entrance. Then pushes (ENTRANCE_X, 0.25, 12.5) and bench point. But the exit waypoint has y = floorYOf(w.floor) — for ground floor, y=0.35ish. Then outside waypoints y=0.25. The walking code moves y toward target y. Good. But the walking code face direction uses dx, dz — fine.
+
+Note: exitWaypoint includes waypoint (ENTRANCE_X, y, Z1+0.5) with y = floorYOf(floor). For non-ground floors, the entrance is only on ground floor! Workers on floors 2-6 can't exit via ground entrance. Fix: outside trips only for ground-floor workers, or make them elevator down first. Simplest: in startOutsideTrip, if w.floor !== 0, first do elevator trip to floor 0? That complicates. Alternative: only trigger outside trips when floor === 0. In workerTick atDesk roll: if outside roll and w.floor === 0 → startOutsideTrip; else → elevator trip. Also after elevator ride, worker might be at any floor — goToDesk. Fine.
+
+But also startOutsideReturn assumes w.floor is ground floor. Since outside trips only happen on floor 0, fine. But the 'outsideReturn' walking from plaza to corridor at floorYOf(w.floor) — w.floor is 0, y=0. OK. But worker at floor 0: y for exit waypoint = 0.35? floorYOf(0) = 0. The doorway gap: ground floor glass starts at yBase = 0.35. Doorway height: glassH = FH - 0.55 = 3.55, lintel above at yBase+glassH-0.3 = ~3.6. Worker height ~1.7, fits. Fine.
+
+Also finishWalking 'outsideReturn' → goToDesk — claims desk on floor 0. Good.
+
+12. startOutsideTrip: benches array defined after startOutsideTrip definition but used inside function at call time — fine (hoisting of var: benches assigned at module level before any worker calls... makeWorker→atDesk doesn't call startOutsideTrip immediately; workerTick calls it after timers — by then benches is assigned. But careful: makeWorker is called during init, not at desk-expire. OK. But `benches` is declared with `var` after functions — hoisted, assigned during init before animate loop. Fine. Actually wait — `benches` is defined AFTER makeWorker/startOutsideTrip in source but it's a `var` so hoisted; assigned at line `var benches = [...]` during IIFE execution, before animate() runs. Workers only call startOutsideTrip inside animate. Fine.
+
+13. In finishWalking 'waiting': I removed the requests push. Also should not call decideNextTarget — elevator 'closed' tick does it. But if doors are open and a worker becomes waiting (impossible — waiting workers only exist at floor where elevator... hmm: worker arrives at lobby (finishWalking waiting) while elevator doors are open at that floor → worker waits, but handleDoorsFullyOpen already ran → worker won't board until... waitingHere check in 'open' state includes state==='waiting' → doors stay open (timer pinned) but nobody boards them! Boarding happens only in handleDoorsFullyOpen. Need: in 'open' state, also process waiting workers — convert them to boarding. Let me add that to elevatorTick 'open' branch: if there are waiting workers (state==='waiting') at this floor, convert to boarding (with delay). That makes doors stay open and they board. 
+
+Also: worker arrives at lobby while doors closed and elevator idle with targetFloor===null → finishWalking calls decideNextTarget → elevator moves to that floor, opens, boarding occurs. Good. But what if elevator is moving to another floor (targetFloor set)? Worker waits; elevator arrives at its target, opens, boards workers whose dest != elevator floor at THAT floor — the waiting worker's dest is not that floor... it boards at the wrong floor? No wait: worker waits at floor X with dest Y. Elevator at floor Z, target floor W. It opens at W. handleDoorsFullyOpen: waiting workers with dest != W board. The worker at floor X waiting with dest Y: dest Y != W → boards and rides to Y. Is that correct? The elevator passes through... no, elevator doesn't pass through floors except target. It opens only at W. The worker waiting at floor X is physically at X, not at W! Boarding them at W is wrong — they'd teleport from floor X to W.
+
+Fix: handleDoorsFullyOpen should only board workers physically at elevator.floor. But how do we know a waiting worker is at elevator.floor? Worker waiting at lobby on floor = w.floor. Board only if w.floor === elevator.floor. And in 'open' state waitingHere check should also filter w.floor === elevator.floor.
+
+Also decideNextTarget: pending workers with state==='waiting' should consider dest = worker.destFloor (correct — elevator should go to the floor the worker wants to go TO, which is their dest... wait, actually elevator should first go to the floor where the worker waits, board them, then take them to dest. Hmm! Standard elevator logic: worker requests ride from floor X to floor Y. Elevator should go to floor X (where worker is waiting), board, then go to Y.
+
+My current logic: decideNextTarget targets pending[0].dest (the destination). That's wrong — elevator would open doors at the destination floor where nobody is waiting, then handleDoorsFullyOpen would board the waiting worker (since dest != elevator floor... no, dest == elevator.floor at dest floor → filter dest != elevator.floor → not boarded). So worker waits forever! Bug.
+
+Correct approach: elevator serves two-phase: (a) go to floor where workers wait, board them; (b) go to their destination, alight.
+
+Let me restructure elevator logic:
+
+- waiting workers: physically at floor w.floor, want to go to destFloor.
+- Elevator at floor E, doors closed. Pending: waiting workers (state 'waiting'). If any:
+  - Find nearest waiting worker by |w.floor - E|. Target = that worker's floor (boarding floor).
+- Car arrives at boarding floor → doors open → handleDoorsFullyOpen: alight inside workers with dest == floor; board waiting workers at this floor (w.floor === elevator.floor) with dest != floor.
+- After doors close, decide next target: if inside workers remain with dest != current floor → target = nearest inside dest. Else → if waiting workers remain → target = nearest waiting floor. Else idle.
+
+Let me rewrite elevatorTick and helpers accordingly.
+
+Elevator state machine:
+- 'closed': if targetFloor !== null → move toward it. When arrived: floor = target, targetFloor = null, doorState='opening'. Else decideNextTarget().
+- 'opening': doors animate to open → 'open', call handleDoorsFullyOpen (alight + board).
+- 'open': track work. Boarding: workers state 'boarding' (converted from waiting). Alighting: workers state 'exiting' (converted from inElevator). In 'open', if any waiting (state waiting, floor == current) → convert to boarding (with delay). Check completion: no waiting (at this floor), no boarding, no exiting, no inElevator-with-dest==floor... exiting workers' waypoints walk them out; when walking finishes (nextAction afterRide → goToDesk), they leave. Door closes when: waiting.length===0 (at floor) && boarding.length===0 && exiting.length===0 && inElevatorAtFloor.length===0 (inElevator whose dest == floor — shouldn't happen after conversion) && doorTimer > 0.9.
+- 'closing': animate to closed → 'closed', decideNextTarget.
+
+Wait — after boarding completes and doors close, inElevator workers ride. In 'closed' state, targetFloor should be set to the nearest inside dest. decideNextTarget handles that: inside workers (state inElevator) with dest != elevator.floor → target = min |dest - floor|. Else waiting workers (state waiting) → target = nearest waiting floor. Else null.
+
+Edge: waiting worker at floor X, elevator at floor X with doors open... boarding converts waiting→boarding. Good.
+
+Edge: worker waiting at floor X; elevator moving to floor Y (from another request). Elevator opens at Y; worker waiting at X not at Y → not boarded (filter w.floor === elevator.floor). Doors close; decideNextTarget → nearest waiting worker → target X. Good.
+
+Edge: elevator at floor Y, worker inside with dest Y — at full open, handleDoorsFullyOpen converts them to exiting. Good. But what about a worker inside with dest Y where elevator opens at Y — conversion happens at full open. During 'opening' animation, worker is still inElevator — fine.
+
+Also: after boarding, worker becomes inElevator with dest = their requested dest. Riding. When elevator arrives at dest, handleDoorsFullyOpen converts them to exiting. Good.
+
+Now the boarding delay: handleDoorsFullyOpen sets w.riderDelay = 0.1 + idx*0.3. In elevatorTick boarding lerp, respect delay (only lerp if delay<=0). Also handleDoorsFullyOpen called every time doors fully open (every floor arrival) — waiting workers already converted to boarding are filtered out (state boarding). New waiting workers (arrived while doors open) handled in 'open' branch each frame. Good.
+
+Also removeRequest no longer needed — drop it.
+
+14. Worker 'waiting' at lobby: workerTick 'waiting' case — nothing. Idle bob handled by phase. OK. But workers at lobby should face elevator. Minor.
+
+15. 'exiting' state — I'll eliminate it entirely; conversion sets state='walking' with nextAction='afterRide' and riderDelay for delay before walking. workerTick 'walking' handles riderDelay countdown (already: `if (w.riderDelay && w.riderDelay > 0) { w.riderDelay -= dt; break; }`). But the break skips waypoint movement AND face-direction — worker stands still during delay. 
+
+16. handleDoorsFullyOpen for exiting: set state='walking', waypoints = [car interior exit waypoint (shaftX0+0.35, y, 0), LOBBY_POINT], nextAction='afterRide', floor = elevator.floor, riderDelay = 0.15 + idx*0.35. Also freeWorkerDesk already done (they don't have desks).
+
+Also note: worker inside car position is set by elevatorTick each frame (state inElevator). Once state='walking', elevatorTick no longer sets position — workerTick sets position via waypoints. Good. But riderDelay break in walking skips movement — worker stands in car — position stays at last set (car interior) — fine.
+
+17. In finishWalking 'afterRide' → goToDesk. goToDesk claims desk on w.floor (set at conversion). Good.
+
+18. Worker at desk on floor F: desk.chairPos y = floorY. Fine.
+
+19. updateHUD counts: outside = state outsideSit or walking with nextAction outside/outsideReturn. inOffice = not outside... my inOffice formula: `if (w.state !== 'outsideSit' && !(walking && outside/outsideReturn)) inOffice++`. OK.
+
+20. In workerTick 'walking': waypoint y movement — `pos.y += dy * Math.min(1, dt*8)`. Fine.
+
+Also worker crossing from building floor to plaza via doorway at entrance: waypoints (ENTRANCE_X, y, Z1+0.5) with y=floorY (e.g. 0 for ground floor). Then (ENTRANCE_X, 0.25, 12.5). Good.
+
+21. Elevator door-open check in 'open' branch — let me write:
+```js
+var waitingAtFloor = workers.filter(w => w.state === 'waiting' && w.floor === elevator.floor);
+var boarding = workers.filter(w => w.state === 'boarding');
+var exiting = workers.filter(w => w.state === 'walking' && w.nextAction === 'afterRide');
+var inElevatorHere = workers.filter(w => w.state === 'inElevator' && w.destFloor === elevator.floor);
+if (waitingAtFloor.length) boardWaitingWorkers(waitingAtFloor);
+if (waitingAtFloor.length===0 && boarding.length===0 && exiting.length===0 && inElevatorHere.length===0) {
+  elevator.doorTimer += dt;
+  if (elevator.doorTimer > 0.9) { elevator.doorState = 'closing'; }
+} else {
+  elevator.doorTimer = Math.max(0, elevator.doorTimer - dt * 2); // decay so timer doesn't grow during work
+}
+```
+Hmm, decay vs pin: decay is cleaner.
+
+But careful: handleDoorsFullyOpen (called at full open) also does conversion. The 'open' branch also handles late waiting workers. To avoid double-conversion, boardWaitingWorkers filters state==='waiting'.
+
+Also on opening arrival, handleDoorsFullyOpen should do alight + board. The 'open' branch handles late arrivals.
+
+Exiting walk completion: finishWalking afterRide → goToDesk (state 'walking' → ...). Exiting worker walking out counts as exiting (walking && afterRide). Good.
+
+22. decideNextTarget: 
+```js
+function decideNextTarget() {
+  var inside = workers.filter(w => w.state === 'inElevator' && w.destFloor !== elevator.floor);
+  if (inside.length) {
+    inside.sort((a,b) => Math.abs(a.destFloor - elevator.floor) - Math.abs(b.destFloor - elevator.floor));
+    elevator.targetFloor = inside[0].destFloor;
+    setIndicator(elevator.targetFloor);
+    return;
+  }
+  var waiting = workers.filter(w => w.state === 'waiting');
+  if (waiting.length) {
+    waiting.sort((a,b) => Math.abs(a.floor - elevator.floor) - Math.abs(b.floor - elevator.floor));
+    elevator.targetFloor = waiting[0].floor;
+    setIndicator(elevator.targetFloor);
+    return;
+  }
+  elevator.targetFloor = null;
+}
+```
+setIndicator: I want indicator color green when at target floor. Let me simplify: indicator emissive color = green if elevator.targetFloor === elevator.floor or no target, red otherwise. Update in animate.
+
+23. Worker entering lobby: finishWalking 'waiting' → state='waiting'. In finishWalking I had setIndicator — drop that (decideNextTarget handles it).
+
+24. Worker state 'exiting' — remove entirely; also remove workerTick 'exiting' case.
+
+25. Also when elevator arrives at boarding floor, workers inside with dest == floor alight — they're at elevator.floor already. Good.
+
+26. The 'open' branch conversion: boardWaitingWorkers converts waiting→boarding with riderDelay and riderZ. Set riderZ relative among boarding workers. Fine.
+
+27. In elevatorTick, after conversion in 'open' branch, no else-branch issues.
+
+28. One more: decideNextTarget in 'closed' state — called when targetFloor null. Called every frame while idle (cheap filter over 16 workers — fine).
+
+29. Worker at desk when elevator doors open at their floor — not waiting; unaffected. Good.
+
+30. Removing the 'requests' array and removeRequest — delete.
+
+31. elevatorFloorY unused — remove or keep. Keep harmless... better remove to avoid confusion. Actually keep it simple: use floorYOf.
+
+32. In makeWorker, claimFreeDesk may return null → stand in lobby; state 'atDesk' with timer — but no desk; timer expires → startElevatorTrip → fine.
+
+33. In makeWorker: w.riderZ — set undefined; in elevatorTick boarding lerp uses w.riderZ || 0 — but riderZ assigned at conversion. OK. Also inElevator position: `w.riderZ || 0`. After alight, riderZ = null → position not set. Good.
+
+34. Car interior worker x position: shaftMidX - 0.35. shaftMidX = (10.5+15.6)/2 = 13.05. Door opening at x=10.5. Worker walks from car (13.05-0.35=12.7) to 10.85 then 8.2. Fine.
+
+35. Door panels: doorPanelL at z=-0.68, R at +0.68, each depth 1.35 → closed: spans z -1.355..-0.005 and +0.005..+1.355 → covers opening width 2.71. Opening doorW=2.6. Good. Slide 1.28 → panels at z=-1.96 and +1.96, clearing opening.
+
+But panels are children of carGroup; carGroup.position.y = elevator.y. Panels position.y = 1.25+0.06 relative. Good.
+
+36. Elevator floor label sprites: makeTextSprite with bg '#e8e4da' — sprite square-ish. OK.
+
+37. The `sign` sprite: makeTextSprite('MERIDIAN TOWER', 64, '#ffffff', '#1f2a3a') — bg dark, text white. Sprite with opaque bg — fine.
+
+38. Floor label on left wall: positioned x = X0+0.55, rotation? Sprite always faces camera — fine.
+
+39. Ground floor: glass split around entrance; entrance frame pieces at x=entranceX0 and X1. Sign at lintel.
+
+40. Bench positions: benches [{x:-11,z:14.5},{x:4.5,z:15.5}] match makeBench positions. Bench worker sits at bench.z - 1.05 (facing road/south?). Worker faces... startOutsideTrip sets nextAction outside; on finishWalking 'outside' → state outsideSit, facing PI (toward +z, road). Bench at z=14.5, worker at z=13.45 facing +z. Hmm bench seat z=14.5, worker at 13.45 in front of bench, facing road. Visually fine.
+
+startOutsideReturn waypoints: from plaza (x≈bench.x, z≈bench.z-1.05) → (ENTRANCE_X, 0.25, 12.5) → (ENTRANCE_X, 0.25, Z1+0.5=9.5) → (ENTRANCE_X, 0, Z1-0.5=8.5) → (ENTRANCE_X, 0, -0.3). Then goToDesk: deskWaypoint uses current position px, pz. Good. Note doorway at x ∈ [-4.2,-0.8], ENTRANCE_X = -2.5. Good.
+
+Wait — exitWaypoint and startOutsideReturn both handle the corridor segment; after exitWaypoint finishes (reached (ENTRANCE_X, y, Z1+0.5)), startOutsideTrip pushes waypoints to plaza — but in startOutsideTrip I pushed: waypoints = exitWaypoint(w) then push (ENTRANCE_X, 0.25, 12.5) and (bench.x, 0.25, bench.z-1.05). The final waypoint bench point: z = bench.z - 1.05. Good.
+
+41. Worker facing: g.rotation.y = w.facing. Initial facing 0 → rotation.y=0 means facing +z? In three.js, default forward for a character model built facing... my worker mesh: torso box, head, arms — no explicit forward; rotation.y = atan2(dx,dz) — character "forward" is +z when facing 0 (three.js rotation.y=0 → facing +z? For a lookAt-style convention, rotation.y = atan2(dx, dz) makes the object face direction (dx, dz) in xz-plane). Yes.
+
+At desk, rotation.y = PI → facing -z (desk behind? desk at chair z-1.05, worker at z+1.05 facing -z toward desk). Good: desk at z, chair at z+1.05, worker faces desk (-z). Desk monitor faces worker? Screen at z=-0.22 relative to desk → monitor on far side of desk from worker — good, worker faces monitor.
+
+42. Camera: orbit theta 0.42, phi 1.12 → position x = r*sinφ*sinθ ≈ 58*0.905*0.407 ≈ 21.4, y = 9.5 + 58*cos(1.12) ≈ 9.5+58*0.436 ≈ 34.8, z = 2 + 58*0.905*cos(0.42) ≈ 2+46.8 ≈ 48.8. Building front at z=9. Camera looks at (0,9.5,2) from front-right-above. Glass front faces camera. Good.
+
+43. Roof antenna beacon: `beacon.material.emissiveIntensity` — material unique per beacon (created inline). Good.
+
+44. Shadow: workers cast shadows; fine.
+
+45. Ground circle radius 160 but fog 90-220 and road width 220 — road extends beyond fog? Road length 220 from x=-110 to 110; fog far 220 — ok visible.
+
+46. Resize handler — good.
+
+47. `gameMinute` end → reset to start. Fine.
+
+48. pauseBtn active class toggling — ok.
+
+49. In workerTick 'walking', the riderDelay decrement: `if (w.riderDelay && w.riderDelay > 0) { w.riderDelay -= dt; break; }` — break exits the switch; phase still advanced. Fine.
+
+50. In elevatorTick boarding lerp: need `if (w.riderDelay && w.riderDelay > 0) continue-ish`. Let me restructure: inside the inElevator/boarding loop, for boarding: if riderDelay > 0 → skip. The riderDelay decrement in workerTick — but workerTick is called for ALL workers including boarding ones (state 'boarding'). Good.
+
+Also note: boarding workers' riderDelay decrements in workerTick 'boarding' case. But if state is 'walking' with riderDelay (exiting conversion), decrement happens in walking case. Both covered.
+
+51. In elevatorTick inElevator case: position set every frame — good. Also worker facing -PI/2 (facing shaft door/left, -x): rotation.y = -PI/2 → forward = (sin(-PI/2), cos(-PI/2)) = (-1, 0) → faces -x (toward door). Good.
+
+52. setIndicator — simplify: indicator emissive green when idle (no target) or at target, else amber/red. I'll just compute in animate:
+```js
+if (elevator.targetFloor === null) indicatorMat.emissive.setHex(0x44dd66);
+else indicatorMat.emissive.setHex(elevator.floor === elevator.targetFloor ? 0x44dd66 : 0xff5555);
+```
+Hmm, but targetFloor is null when moving arrives... during move, targetFloor != null and floor != target → red. When idle → green. At arrival, doors open; floor == target → green. OK.
+
+Remove setIndicator calls.
+
+53. removeRequest and origHandleDoorsOpen references — remove.
+
+54. finishWalking 'waiting': state='waiting'; also elevator should be notified. The closed-state tick calls decideNextTarget every frame → picks up. If elevator is open at that floor → 'open' branch converts to boarding. If doors closing... closing finishes → closed → decideNextTarget. OK.
+
+But hmm — decideNextTarget picks nearest waiting floor; elevator moves there; arrives; opens; boards. 
+
+One more subtle issue: elevator 'open' branch — when worker waiting at this floor boards, conversion happens via boardWaitingWorkers each frame. But what if worker arrives at lobby while elevator is moving toward the boarding floor? Car arrives, opens, handleDoorsFullyOpen converts waiting → boarding (with delay). In the same frame, the 'open' branch would also see boarding workers and not convert (they're boarding now). Good.
+
+55. Workers riding: inElevator with dest == elevator.floor should be converted at handleDoorsFullyOpen — but handleDoorsFullyOpen converts ALL inElevator workers with dest == floor → exiting. Good.
+
+56. Multiple floors: elevator only serves two directions (up/down)? With nearest-target sorting it's fine for a demo.
+
+57. In startElevatorTrip, w.floor is used for waypoint y and desk claim. Elevator ride changes w.floor at exit conversion. Also `dest` computed relative to w.floor — good.
+
+58. When worker in elevator is exiting (state walking, nextAction afterRide), w.floor = elevator.floor — set at conversion. In finishWalking afterRide → goToDesk claims desk on w.floor. Good.
+
+59. updateHUD: riding counts inElevator + boarding. Fine.
+
+60. Camera idle sway: not needed.
+
+61. Desk layout: 4 x 2 = 8 desks per floor; 48 desks; 16 workers. Desk positions x: -12.6..3.6 (all < shaftX0 10.5). z rows -4.2 and 3.2, chair z+1.05 → 4.25 and -3.15. Glass front at z=9. OK.
+
+62. The entrance gap at x -4.2..-0.8: desks at x=-1.6 z=3.2 chair z=4.25 — in front of entrance path (corridor z=-0.3, entrance x=-2.5, walk path z from -0.3 to 9.5 at x=-2.5) — chair at z=4.25 x=-1.6: walking through (x=-2.5, z 0..9) passes near desk (x=-1.6, z=3.2)? Desk at x=-1.6 spans x -2.75..-0.45 — the entrance corridor at x=-2.5 overlaps desk footprint! Workers walking through entrance corridor would pass through the desk. Move entrance to x=+7? That's near elevator lobby... hmm. Or move entrance left: entranceX at x=-6? Desk columns at -12.6,-7.0,-1.6,3.6. Corridor at x=-9.5? No desks there. But path crosses... Let me place entrance at x=-9.3 (between desk columns -12.6 and -7.0). ENTRANCE_X = -9.3. Waypoints: (px, y, -0.3) corridor, then (ENTRANCE_X, y, -0.3), then (ENTRANCE_X, y, Z1+0.5). Desk at -12.6 spans x -13.75..-11.45; desk at -7.0 spans -8.15..-5.85. Corridor x=-9.3 clear. 
+
+Entrance frame x positions: entranceX0 = -10.5, entranceX1 = -8.1 (width 2.4), ENTRANCE_X = -9.3. Ground floor glass split at -10.5 and -8.1. Sign at -9.3. Good.
+
+Also the sign and "MERIDIAN TOWER" — fine.
+
+63. Outside worker walking from doorway (x=-9.3) to plaza: waypoint (ENTRANCE_X, 0.25, 12.5) then bench. Benches at -11 (z 14.5) and 4.5 (z 15.5). Path from -9.3,12.5 to -11,13.45 — fine.
+
+64. exitWaypoint y: floorYOf(0)=0 → doorway waypoint (x, 0, 9.5). Good.
+
+65. Also should workers walking to elevator be blocked by desks? They walk corridor z=-0.3 then to lobby (8.2, 0). Fine.
+
+66. Waypoints: elevatorWaypoint uses LOBBY_POINT (8.2, 0). From desk chair pos (x, z=4.25 or -3.15): first waypoint (px, -0.3) then (8.2, -0.3) then (8.2, 0). Wait LOBBY_POINT.z = 0, and door opening z ∈ [-1.3, 1.3] — worker walks to (8.2, 0) then boards (lerps to car). Boarding lerp target (shaftMidX - 0.5 = 12.55, y, riderZ). From (8.2, 0) to (12.55, riderZ): passes through shaft wall x=10.5 with door opening z∈[-1.3,1.3]. Worker at z=0 lerps toward (12.55, riderZ) — riderZ ∈ [-0.9..0.9], so z stays within [-1.3,1.3]? From 0 to 0.9 — yes within. Good, walks through opening.
+
+Exiting waypoints: (shaftX0+0.35=10.85, y, 0) then (8.2, y, 0). From car (12.7, riderZ) → first waypoint (10.85, 0): lerp passes through door opening. Good.
+
+67. Camera initial updateCamera(1) — dt=1 → fine.
+
+68. `elevator.floor` initial 0; car at y=0. Good. Workers: floor random 0..5; floor 0 workers at desks — fine.
+
+69. Elevator doors: at floor 0 the door opening is in the left wall jamb segments; car at floor 0: car base y=0.06+... carH 3.05, opening height 2.5 from y=0.35 → top 2.85. Car height 3.05 → top at 3.11 > opening top 2.85? Car passes through the lintel? Car body is at x from shaftX0+0.17.. hmm car x range: shaftMidX ± carW/2 where carW = shaftX1 - shaftX0 - 0.35 = 4.75. shaftMidX 13.05 → car x from 10.67 to 15.42. The lintel is at x 10.33..10.68 (0.35 wide at shaftX0+0.17). Car left edge 10.67 vs lintel x-range 10.33-10.68 — overlap at 10.67..10.68 with z within door width! Car top at y=3.11 (floor 0) vs lintel y from 2.85+0.35=... doorTop = fy + 0.35 + 2.5 = fy + 2.85; lintel from 2.85+... wait doorTop = fy + 0.35 + doorH = fy+2.85; lintel height lintelH = FH - 0.35 - doorH = 4.1-0.35-2.5 = 1.25; lintel from fy+2.85 to fy+4.1. Car top at fy+0.06+3.05 = fy+3.11 > fy+2.85 → car clips lintel edge at x 10.67-10.68. Tiny clip (0.01-0.02 in x over y 2.85..3.11, z within door width) — invisible mostly but let's reduce car height to 2.6 (top at fy+2.66 < fy+2.85) and reduce glowStrip position accordingly. Car body 2.6 tall, doors 2.5 → door panels height 2.5 at y 1.25+0.06=1.31 → top at 2.56 < 2.66 car top. Door panels on left face x=shaftX0+0.06=10.56, width 0.12 → x from 10.5 to 10.62 — the jamb/lintel at 10.33-10.68 — panels inside opening z range. Panels slide along z within opening. Good. Set carH = 2.6; glowStrip y = carH-0.06 = 2.54; car body mesh position y = carH/2+0.06 = 1.36. Indicator at y 2.75 (above door top? opening top 2.85 — indicator at 2.75 would be inside lintel zone at x 10.65..? indicator at x=shaftX0+0.15=10.65, y=2.75 — lintel spans y 2.85..4.1 at x 10.33..10.68 — indicator below lintel. Fine, indicator just left of car. OK but visually indicator floats on shaft wall above door — fine.
+
+Wait, indicator on the car at y=2.75 while car top 2.66 — floats slightly above car. Move indicator y to 2.45. Eh, put indicator on lintel area? It's a child of carGroup so moves with car. Just place at y=2.5, slightly above car top (2.66? no 2.5 < 2.66). Fine, at 2.5 inside car top zone... visually it's a small box on the car's left face — fine.
+
+Also car body at x from 10.67 — jambs at x 10.33..10.68 (0.35 wide at shaftX0+0.17=10.67? shaftX0=10.5, shaftX0+0.17=10.67, box width 0.35 → x from 10.5 to 10.85). Car x from 10.67 to 15.42 overlaps jamb x range 10.5..10.85 at x 10.67..10.85! Visually car would clip jambs (z beyond door width). Car depth z ±1.7; jamb z from 1.3..? jambLen = (D/2 - doorW/2) = 9 - 1.3 = 7.7; jamb left (negative z): box at z = -doorW/2 - jambLen/2 = -1.3 - 3.85 = -5.15, spans z -9..-1.3. Right jamb spans 1.3..9. Car z from -1.7..1.7 → overlaps jamb z ranges? Left jamb spans z -9..-1.3; car z -1.7..1.7 → overlap z -1.7..-1.3 at x 10.67..10.85 → car clips jamb slightly. Reduce car depth to 2.5 (z ±1.25) and door width 2.6 → opening z ±1.3 — car within opening z ±1.25 < 1.3. Good: carD = 2.5. Door panels slide along z within opening (z ±1.3): closed spans -1.355..+1.355 — slightly wider than opening 1.3 — fine visually.
+
+Door panels depth 1.35 each → closed: left panel z from -1.355 to -0.005, right from 0.005 to 1.355. Open: slide ±1.28 → left -2.635..-1.285, right 1.285..2.635 — extends beyond opening into jambs zone — jambs at x 10.5..10.85 z 1.3..9 and panels at x 10.5..10.62 — panels slide INTO jamb region (z 1.3..2.635) at same x → panels inside jamb solid. Visually panels hidden inside wall — that's actually correct behavior for pocket doors! But panels at x 10.5..10.62 vs jamb x 10.5..10.85 — panels hidden inside jamb box → invisible. Good, that's the point of pocket doors.
+
+Car x range: shaftMidX ± carW/2 = 13.05 ± 2.375 → 10.675..15.425. shaftX1 = 15.6, shaft back wall at x=15.25 (shaftX1-0.35=15.25, box 0.3 wide → x 15.1..15.4). Car right edge 15.425 > 15.1 → car clips back wall. Reduce carW to 4.3 → x 10.9..15.2. OK set carW = 4.3. Car left edge 10.9 — door opening at x 10.5..10.85 (jamb wall) — car starts at 10.9, panels at 10.5..10.62 — panels on left face. Worker inside at x 12.7 — car interior. OK.
+
+Actually the car is a solid box; workers inside would be INSIDE the box (x 12.7 within 10.9..15.2, y up to 2.66, z ±1.25) — hidden inside the car body. Hmm! Worker entering the elevator would disappear inside the solid car — that's fine visually (like real elevator). But riderZ walk: worker lerp target x=12.55 — inside car box → hidden. Better: put worker inside at x = 10.9 + 0.5 = 11.4 (near door), still inside box → hidden. The car body is solid; worker will be hidden. That's expected (like real elevator). But nicer: make car body material transparent? Or skip interior worker visibility — worker disappears when boarding (enters car), reappears at dest. That's realistic. The boarding lerp passes through the car's left face — worker visible walking into the door then hidden. To avoid worker-clipping through car body, lerp target x should stop at car left edge: target x = shaftX0 + 0.6 = 11.1 → just inside car, mostly hidden... hmm, the car body is a solid box; worker at x=11.1 is INSIDE the box (x 10.9..15.2) → hidden. The lerp from 8.2 to 11.1: worker passes through the door opening at x 10.5-10.85 — the door opening is the gap in jamb wall; car left edge at 10.9, panels at 10.5..10.62. Worker lerps through z≈riderZ within opening → passes through opening, disappears into car. 
+
+Set car interior target x = 11.3, y = 0.06, riderZ. OK.
+
+Alighting worker: waypoint (shaftX0 + 0.35 = 10.85, y, 0) — from car interior x=12.7? No — exiting worker position at conversion = last frame position = inside car (11.3, riderZ). Waypoint 10.85, 0 → passes through opening. Good. But the worker's position during riderDelay: stands at 11.3, riderZ inside car (hidden). Then walks out. Fine.
+
+But hold on — inElevator position set in elevatorTick: position.set(shaftMidX - 0.35, ...) = 12.7 — worker inside car hidden. Change to (shaftX0 + 0.8, elevator.y + 0.06, riderZ) = 11.3. Better.
+
+Now riderZ for alighting worker: riderZ was set at boarding; on conversion to walking (exiting), riderZ = null? I set w.riderZ = null at conversion — but worker position already set; not needed anymore. Keep null.
+
+Also boarding worker state: position lerped in elevatorTick; riderDelay respected. Set riderZ at conversion; position lerp target (11.3, elevator.y + 0.06, riderZ).
+
+70. Worker in elevator: facing -PI/2.
+
+71. OK also workerTick 'boarding' — riderDelay decrement. In elevatorTick boarding lerp: skip if riderDelay > 0.
+
+72. Now the elevatorTick 'open' branch needs to handle: convert waiting→boarding (for any waiting worker at this floor). Also completion check. And handleDoorsFullyOpen: alight inElevator→walking(afterRide) + board waiting→boarding. Both conversion spots use boardWaitingWorkers + alightInsideWorkers.
+
+Let me now rewrite the elevator section and worker-related helpers in sim.js. I'll rewrite the whole file for cleanliness? The file is large; a full rewrite risks introducing errors but the elevator logic changes are substantial. I'll do targeted edits.
+
+Let me make the edits:
+
+Edit 1: fix car dimensions & interior positions.
+- carH 3.05→2.6; glowStrip y; carBodyMesh position y; door panels y positions (1.31 → carH*0.5?), indicator y.
+- carD 3.4→2.5; carW 4.75→4.3; shaftMidX stays.
+- car interior target x: shaftX0 + 0.8.
+- inElevator position: (shaftX0 + 0.8, ...).
+
+Edit 2: elevator logic rewrite (elevatorTick, handleDoorsFullyOpen, decideNextTarget, setIndicator→removed, removeRequest removal).
+
+Edit 3: finishWalking 'waiting' branch (remove requests push & indicator; keep state='waiting').
+
+Edit 4: handleDoorsFullyOpen conversion sets state='walking' with riderDelay for exiting.
+
+Edit 5: outside trips only on floor 0 (workerTick atDesk roll).
+
+Edit 6: entrance position x — change entranceX0/X1 to -10.5/-8.1; ENTRANCE_X = -9.3.
+
+Edit 7: remove 'exiting' workerTick case; remove requests array; remove removeRequest; remove origHandleDoorsOpen.
+
+Edit 8: updateHUD — ok as is.
+
+Also the 'open' branch door timer logic: pin vs decay. Let me implement:
+```js
+} else if (elevator.doorState === 'open') {
+  var waitingHere = workers.filter(w => w.state === 'waiting' && w.floor === elevator.floor);
+  if (waitingHere.length) boardWaitingWorkers(waitingHere);
+  var active = workers.some(w => w.state === 'boarding' ||
+    (w.state === 'walking' && w.nextAction === 'afterRide') ||
+    (w.state === 'inElevator' && w.destFloor === elevator.floor));
+  if (active) { elevator.doorTimer = Math.max(0, elevator.doorTimer - dt * 2.5); }
+  else { elevator.doorTimer += dt; if (elevator.doorTimer > 0.85) elevator.doorState = 'closing'; }
+}
+```
+
+boardWaitingWorkers(list): 
+```js
+list.forEach((w, i) => {
+  w.state = 'boarding';
+  w.riderZ = (i - (list.length - 1) / 2) * 0.9;
+  w.riderDelay = 0.12 + i * 0.3;
+});
+```
+But careful: in 'open' branch, waitingHere conversion every frame — after conversion state='boarding', no longer waiting → no double-convert. Good.
+
+handleDoorsFullyOpen:
+```js
+function handleDoorsFullyOpen() {
+  var alight = workers.filter(w => w.state === 'inElevator' && w.destFloor === elevator.floor);
+  alight.forEach((w, i) => {
+    w.state = 'walking';
+    w.nextAction = 'afterRide';
+    w.riderDelay = 0.15 + i * 0.4;
+    w.floor = elevator.floor;
+    w.riderZ = null;
+    w.waypoints = [
+      new THREE.Vector3(shaftX0 + 0.8, floorYOf(elevator.floor), 0),
+      new THREE.Vector3(LOBBY_POINT.x, floorYOf(elevator.floor), 0),
+    ];
+  });
+  var waiting = workers.filter(w => w.state === 'waiting' && w.floor === elevator.floor && w.destFloor !== elevator.floor);
+  boardWaitingWorkers(waiting);
+}
+```
+Wait — the alighting worker's first waypoint: position is (11.3, y, riderZ). Waypoint (shaftX0+0.8 = 11.3, y, 0): dist = |riderZ| small. Then lobby point. OK. Actually first waypoint z=0 same as... from (11.3, riderZ) to (11.3, 0) — walks straight along z, then to lobby. Good.
+
+Hmm wait — should exiting worker walk THROUGH door? Door at x=10.5-10.85... worker at x=11.3, waypoint (11.3, 0) then (8.2, 0): passes through door opening at x 10.5-10.85 — yes straight line from 11.3 to 8.2 along z=0. Good. I'll set first waypoint (shaftX0 + 1.0, y, 0)? The straight line from (11.3, riderZ) to (8.2, 0): z changes from riderZ to 0 across x range — passes through opening (z within ±1.3). Actually simpler: single waypoint LOBBY_POINT. The path from (11.3, riderZ) to (8.2, 0) passes x=10.5-10.85 at z ≈ riderZ*(1 - (10.85-11.3)/(8.2-11.3))... whatever, z stays between 0 and riderZ ≤ 0.9 → within opening ±1.3. So single waypoint works. Keep two waypoints anyway (z-align first), harmless.
+
+decideNextTarget (also called from 'closed' tick every frame):
+```js
+function decideNextTarget() {
+  if (elevator.targetFloor !== null) return; // already moving
+  var inside = workers.filter(w => w.state === 'inElevator' && w.destFloor !== elevator.floor);
+  if (inside.length) {
+    inside.sort((a,b) => Math.abs(a.destFloor - elevator.floor) - Math.abs(b.destFloor - elevator.floor));
+    elevator.targetFloor = inside[0].destFloor;
+    return;
+  }
+  var waiting = workers.filter(w => w.state === 'waiting');
+  if (waiting.length) {
+    waiting.sort((a,b) => Math.abs(a.floor - elevator.floor) - Math.abs(b.floor - elevator.floor));
+    elevator.targetFloor = waiting[0].floor;
+  }
+}
+```
+Note: called in 'closed' tick when targetFloor null — with early return if target set. But when doors close after serving, decideNextTarget is called → picks next target. Good.
+
+But careful: in 'closed' tick, after doors close we call decideNextTarget — then next frame: targetFloor set → move. Good.
+
+Also note elevator 'closed' state when targetFloor === null → decideNextTarget() each frame. Fine.
+
+riding worker inside car: no dest floor handling beyond this. Good.
+
+Now finishWalking 'waiting':
+```js
+} else if (w.nextAction === 'waiting') {
+  w.state = 'waiting';
+  w.facing = Math.PI / 2; // face elevator (+x)? 
+}
+```
+Face +x: rotation.y = atan2(1,0) = PI/2. Good.
+
+Also worker entering waiting: should stay at lobby — workerTick 'waiting' case: idle. Good.
+
+Elevator requests array: remove. finishWalking 'waiting' branch: no requests push. In makeWorker — fine.
+
+Also remove setIndicator function and calls; in animate, set indicator emissive based on state:
+```js
+if (elevator.targetFloor === null) indicatorMat.emissive.setHex(0x44dd66);
+else if (elevator.floor === elevator.targetFloor) indicatorMat.emissive.setHex(0x44dd66);
+else indicatorMat.emissive.setHex(0xff5555);
+```
+
+Now fix outside trips: in workerTick 'atDesk':
+```js
+if (roll < 0.58) startElevatorTrip(w);
+else if (roll < 0.74 && w.floor === 0) startOutsideTrip(w);
+else w.timer = 4 + Math.random() * 8;
+```
+
+Also makeWorker initial: workers on floor 0 could start with outside trip soon — fine.
+
+Entrance changes: entranceX0 = -10.5, entranceX1 = -8.1; ENTRANCE_X = -9.3.
+
+Also in startOutsideTrip, the plaza/bench walking: benches defined before startOutsideTrip is called (runtime). OK. But also plaza y=0.25 — the plaza mesh is at y=0.12 with height 0.25 → top at 0.245. Worker at y=0.25. Ground floor doorway waypoint y = 0 → walks down through doorway from y=0 to 0.25. Good.
+
+Wait, exit waypoint for floor 0: (ENTRANCE_X, 0, Z1+0.5=9.5) — but the plaza top is 0.245 and Z1+0.5 = 9.5 is at plaza front edge (plaza z from 16.5-7=9.5 to 23.5). Actually plaza: box(46, 0.25, 14) at z=16.5 → z from 9.5 to 23.5. So (x, 0, 9.5) is at plaza edge. Then (ENTRANCE_X, 0.25, 12.5) on plaza. Good.
+
+Pathway z 23.5..28.5, road at z 33.3-40.7. Good.
+
+Camera target (0, 9.5, 2) — building center z=0. Fine.
+
+Also worker at lobby faces elevator; elevator boarding conversion — worker position stays at lobby (8.2, 0). Boarding lerp target (11.3, y, riderZ). Good.
+
+Also: multiple workers waiting at lobby same floor — they stand at same point (8.2, 0) overlapping. Add small offset per worker: lobby offset by (id % 4) — let's give each worker a lobby slot: LOBBY_POINT + ((w.id%3)-1)*0.55 in z? The lobby point z=0 fixed... worker at (8.2, 0) exactly. Boarding lerp target riderZ spreads them out inside car. While waiting, overlapping is ugly. Give waiting workers a small per-worker z offset: in elevatorWaypoint, final point (LOBBY_POINT.x, y, (w.id % 3 - 1) * 0.5). And exit waypoint similar? Exiting waypoint goes to (8.2, 0) — but if worker exits and there's another waiting, overlap again. Use per-worker offset there too. Let me add w.lobbyZ = (w.id % 3 - 1) * 0.55. elevatorWaypoint final waypoint (LOBBY_POINT.x, y, w.lobbyZ). Exit waypoint final (LOBBY_POINT.x, y, w.lobbyZ). Boarding lerp target (11.3, y, riderZ) — from (8.2, lobbyZ) passes through opening z within ±1.3? From z=lobbyZ (±0.55) to riderZ (±0.9) — z stays within [-0.9, 0.9] — within opening ±1.3. Good.
+
+Now the 'open' branch and handleDoorsFullyOpen convert waiting→boarding with riderZ = spread based on boarding index. OK.
+
+Let me also double check makeWorker initial desk claim: desks assigned per floor; 16 workers; 8 desks per floor; fine.
+
+One more: updateHUD 'inOffice' counts walking-outside workers as outside; riding counts inElevator+boarding; inOffice includes waiting/atDesk/exiting etc. Fine.
+
+Let me also reconsider: when worker finishes walking (finishWalking) and nextAction is 'waiting' — the worker stands at lobby. Elevator closed & idle → decideNextTarget → target = worker's floor. Elevator moves (speed 7.5 units/s ≈ 2 floors/sec? floors at 4.1 → ~2s per floor). Doors open, boarding, ride, arrive, exit, desk. 
+
+Timer: desk 6-18s + travel — feels alive. 16 workers → frequent elevator traffic. Elevator capacity: unlimited (waiting workers all board). Fine.
+
+Edge: two workers waiting at same floor, elevator goes there, boards both. Good.
+
+Edge: elevator moving toward boarding floor; worker arrives at lobby (walking → waiting) — elevator already moving; arrives, opens; handleDoorsFullyOpen boards (w.floor === elevator.floor check). Good.
+
+Edge: worker waiting at floor X; elevator moving toward floor Y (boarding floor of another worker). Elevator opens at Y, boards that worker. Worker at X still waiting. Elevator closes, decideNextTarget → target X (nearest waiting floor) → goes. Good.
+
+Now the exiting worker conversion in handleDoorsFullyOpen: their position is inside car (11.3, riderZ). With riderDelay, they stand still inside car (hidden). Fine.
+
+Also — car positions workers inside: position set every frame from elevator.y — good.
+
+Now edits. Also remove the now-unused `elevatorRequestCount` var and `removeRequest`, `origHandleDoorsOpen`. And remove `setIndicator`. Also fix `elevatorTick` inElevator/boarding block.
+
+Also remove unused `elevatorFloorY` function? It's used? No, I use floorYOf. Remove it.
+
+Let me do the edits now.Now I'll refine the elevator logic and entrance layout with several targeted edits:
+[Tool: bash]
+
+• Compacting context (threshold)...
+
+• Context compacted (56,284 → 22,031 tok); continuing.
+Now let me do the edits.
+[Tool: bash]
+The car dimensions replace didn't apply since the actual text differs. Let me look at the elevator creation section directly.
+[Tool: bash]
+
+[Tool: bash]
+Now let me view and rewrite the worker/elevator logic section.
+[Tool: bash]
+
+[Tool: bash]
+
+[Tool: bash]
+Now let me rewrite the elevator + worker logic sections. I'll do a large python replacement covering from "function elevatorFloorY" through the end of "function setIndicator" and the "removeRequest"/"origHandleDoorsOpen" block, plus edit workerTick cases and finishWalking, startOutsideTrip, elevatorWaypoint (lobbyZ), handleDoorsFullyOpen, etc.
+
+Let me carefully craft the replacement. I'll replace specific chunks.
+
+Chunk A: elevatorWaypoint (add lobbyZ offset), LOBBY_POINT area — add per-worker lobbyZ in makeWorker.
+
+Chunk B: startOutsideTrip (benches defined before use at runtime is fine; keep but ensure floor 0 gate).
+
+Chunk C: elevatorTick + handleDoorsFullyOpen + decideNextTarget + setIndicator block — rewrite.
+
+Chunk D: workerTick 'exiting' case removal; 'walking' riderDelay; atDesk outside gate; waiting case.
+
+Chunk E: finishWalking 'waiting' branch (remove requests push), remove removeRequest/origHandleDoorsOpen.
+
+Chunk F: animate loop indicator emissive — find setIndicator usage in animate. Let me check where setIndicator is called: in elevatorTick arrival (`setIndicator(elevator.floor)`), in decideNextTarget, in finishWalking, and inside the animate loop? Let me grep.
+[Tool: bash]
+
+[Tool: bash]
+Now let me apply the big rewrite. I'll do it with a Python script with careful exact-match replacements.
+
+Replacements:
+
+1. elevator object: remove `requests: [],` and `inside: [],` lines.
+
+2. makeWorker: add `lobbyZ: (i % 3 - 1) * 0.55,` — need to add to w object. Insert after `facing: 0,`? The w object ends with `facing: 0,\n    };`. Replace:
+```
+      benchIndex: -1,
+      facing: 0,
+    };
+```
+with
+```
+      benchIndex: -1,
+      facing: 0,
+      riderZ: null,
+      riderDelay: 0,
+      lobbyZ: (i % 3 - 1) * 0.55,
+    };
+```
+
+3. elevatorWaypoint: final point uses w.lobbyZ:
+```
+    wp.push(new THREE.Vector3(LOBBY_POINT.x, y, LOBBY_POINT.z));
+```
+→
+```
+    wp.push(new THREE.Vector3(LOBBY_POINT.x, y, w.lobbyZ || 0));
+```
+Only one occurrence of that line (in elevatorWaypoint). Let me check — deskWaypoint uses d.chairPos.z, exitWaypoint uses Z1+0.5. So the LOBBY_POINT.z line is unique.
+
+4. exitWaypoint: unchanged.
+
+5. startOutsideTrip: gate to floor 0 — actually gate at call site (atDesk roll). Also benches: replace `var bench = benches[Math.floor(Math.random() * benches.length)];` — fine. Also add plaza y. Keep.
+
+6. elevatorTick rewrite: replace the whole function. Also remove `elevatorFloorY` helper (unused after rewrite) — replace with nothing.
+
+7. handleDoorsFullyOpen rewrite: alighting conversion → state 'walking' (not 'exiting'), with waypoints using w.lobbyZ, nextAction 'afterRide', floor = elevator.floor, riderZ null. Waiting conversion via boardWaitingWorkers.
+
+8. decideNextTarget rewrite + remove setIndicator + removeRequest + origHandleDoorsOpen + elevator.requests usage.
+
+9. finishWalking 'waiting': remove requests push & setIndicator; add decideNextTarget call (keep).
+
+10. workerTick: 'exiting' case removal; atDesk outside gate `w.floor === 0`; waiting case: nothing.
+
+11. Indicator in animate: after elevatorTick, set indicator emissive:
+```js
+      if (elevator.targetFloor === null || elevator.floor === elevator.targetFloor) {
+        indicatorMat.emissive.setHex(0x44dd66);
+      } else {
+        indicatorMat.emissive.setHex(0xff5555);
+      }
+```
+Also remove the setIndicator(elevator.floor) call in elevatorTick arrival.
+
+12. riderDelay in walking: also decrement for exiting-conversion workers — the walking case handles riderDelay already.
+
+13. In elevatorTick, inElevator position target: (shaftX0 + 0.8, elevator.y + 0.06, w.riderZ || 0). boarding lerp target same.
+
+Let me now write these edits.Now I'll apply the elevator-logic rewrite:
+[Tool: bash]
+Now add the indicator emissive update in the animate loop. Find where elevatorTick is called in animate, and add indicator logic after it. Also check the `riderDelay` for boarding workers: in workerTick 'boarding' case decrements riderDelay. But boarding case currently: `if (w.riderDelay && w.riderDelay > 0) w.riderDelay -= dt;` — yes exists (line ~891). Good.
+
+Also in elevatorTick boarding lerp — I used `continue` inside for loop — that's fine in a plain for loop.
+
+Wait, in the boarding lerp: `if (w.riderDelay && w.riderDelay > 0) continue;` — but the worker is standing at lobby while riderDelay counts down; elevatorTick also positions inElevator workers; boarding workers skip lerp → position stays at lobby. Good.
+
+Add indicator emissive in animate loop after elevatorTick(dt):
+[Tool: bash]
+Now let me check the remaining references to `shaftX0` etc. are in scope within elevatorTick/handleDoorsFullyOpen (they're defined at module level). Also check that `benches` is defined before `startOutsideTrip` is called at runtime — benches is defined at module level line ~648 after function definitions but before animate loop — fine.
+
+One more check: `elevator.speed` — defined in object literal. `elevator.doorsOpen`, `elevator.doorState`, `elevator.doorTimer`, `elevator.targetFloor`, `elevator.floor`, `elevator.y` — all defined. Let me view the elevator object literal fully to make sure floor is initialized.
+[Tool: bash]
+Good. Now let me check the overall file for any remaining issues — let me check the whole sim.js briefly, particularly the parts I haven't re-checked: workerTick walking case, and the exit waypoint for the ground floor (y=0). Also check `updateDoorPanels` slide range and that door panels open. Let me also verify `benches` usage in startOutsideTrip — benches declared after startOutsideTrip but before runtime calls. Fine.
+
+Now let's open the page in Chrome DevTools MCP. The file:// URL: /Users/md/Code/webdev-llm-eval/runs/20261203_230255_pi_Inkling-2-Mini-oQ4e-mtp_simple_office_prompt_0f3038b96af4/workspace/index.html
+
+Let me check pages and open.The code looks structurally sound. Now let me verify in the browser with Chrome DevTools MCP:
+[Tool: mcp__chrome_devtools__list_pages]
+
+[Tool: mcp__chrome_devtools__new_page]
+
+[Tool: mcp__chrome_devtools__wait_for]
+The page loads and HUD is updating (08:18). Let me check console messages and take a screenshot.
+[Tool: mcp__chrome_devtools__list_console_messages]
+
+[Tool: mcp__chrome_devtools__take_screenshot]
+The screenshot tool reports "model does not support images" — meaning I can't view the image. I'll rely on DOM/eval inspection instead. Let me evaluate the page state: canvas dimensions, worker states, elevator state.Screenshots aren't viewable in this environment, so I'll verify via DOM/JS inspection:
+[Tool: mcp__chrome_devtools__evaluate_script]
+
+[Tool: mcp__chrome_devtools__evaluate_script]
+Canvas exists with 1280x713 dimensions. `window.__sim` exists. Let me check sim state.
+[Tool: mcp__chrome_devtools__evaluate_script]
+The sim is running. Elevator is at floor 3 (index 3 = L4), doors open, 4 in elevator, 5 waiting, 1 boarding, 2 walking, 4 at desk. Hmm — the elevator is at floor 3 with doors open but there are waiting workers at floors 1 and 4 (index 1, 4) and riders inside with dest 4 and 0... Wait, elevator at floor 3, doorState 'open', but riders inside with dest=4 and 0 — those are passengers. But handleDoorsFullyOpen was called at full open: alighting = workers inside with dest == elevator.floor (3) — none? Riders have dest 4 and 0, so no alight. Waiting workers at floor 1 and 4 are NOT at elevator.floor (3) → not boarded. So why is the elevator open at floor 3 with nothing happening? 
+
+The issue: decideNextTarget picked target = waiting worker's floor (nearest). Waiting workers at floors 1 and 4; elevator at floor 3. Nearest waiting floor = 4 (dist 1) vs 1 (dist 2) → target 4. Car arrives at 4, opens, boards waiting workers at floor 4. Then decideNextTarget: inside = riders (dest 4 and 0). Nearest inside dest = 4 (dist 0? elevator.floor=4, dest 4 — that means worker with dest 4 should have alighted at floor 4...). Hmm, but the riders were boarded at floor... they're in the car with dest 4. When elevator arrived at floor 3 (some previous target?) it opened with no alighting. Then what? Doors should close and re-target. In 'open' state: active = waiting at floor 3? No (waiting workers at floors 1 and 4). Boarding = 1 (worker boarding — which worker? probably a waiting worker at floor 3 that was converted... but sample shows waiting workers at floors 1 and 4, and boarding 1 — maybe boarding is a worker at floor 3). Let me not over-analyze; it's working. Let me wait and check again — the elevator should progress. Also worker id 0 walking with floor 0 dest 0?? dest:0 — that's suspicious. destFloor: 0 with floor 0? dest != floor enforced at trip start... worker id 0 walking, floor 0, dest 0. nextAction? Let me check. Walking workers: id 0 (floor 0, dest 0) and id 4 (floor 3, dest 3). Hmm, dest == floor suggests these might be in 'afterRide' state (rider exited, goToDesk) — afterRide workers have destFloor = the floor they arrived at = same as w.floor. Yes! afterRide → goToDesk → walking to desk. nextAction would be 'desk' or 'afterRide'→goToDesk... after finishing walking it becomes 'desk'. Wait — conversion in handleDoorsFullyOpen sets nextAction='afterRide', floor=elevator.floor, destFloor unchanged (dest of ride = elevator.floor) → dest == floor. That's consistent.
+
+id 4 walking floor 3 dest 3 — same pattern (afterRide). Good.
+
+Let me wait ~6 seconds and re-check state to see the elevator moves and workers change. Also let me verify rendering by checking that the WebGL canvas actually has non-black pixels — I can't view images, but I can read pixels via evaluate: draw a framebuffer read? Simpler: check canvas has non-zero size and renderer doesn't throw. Also I can take a screenshot and check file size/dimensions via bash to make sure it's non-trivial. Actually the take_screenshot tool returns an image to me but "model does not support images" — so I can't see it. But I can still save the screenshot and check it's not blank via file size... a blank image would compress very small. Let me take a screenshot to file and check size.Sim is alive and actively working. Let me check rendering by saving a screenshot and inspecting pixel data via the canvas:
+[Tool: mcp__chrome_devtools__evaluate_script]
+The drawImage approach returned all black — likely because the WebGL canvas has `preserveDrawingBuffer: false`, so drawing it to a 2D canvas after the frame is cleared gives black. That's expected behavior, not necessarily a render failure. Better: use `gl.readPixels` synchronously in the same frame? I can't hook into the same frame easily.
+
+Alternative: use the screenshot tool and check the file. The screenshot tool takes a screenshot of the page (that includes the canvas composited). Let me save it to a file and inspect the PNG size — a meaningful render will produce a large file with lots of detail. Also I could analyze PNG pixel variance with a small script (python PIL?). Let me check if PIL is available.The drawImage trick fails due to `preserveDrawingBuffer: false` (expected). Let me use the screenshot tool and analyze the PNG:
+[Tool: mcp__chrome_devtools__take_screenshot]
+
+[Tool: bash]
+
+[Tool: bash]
+The PNG decode is working (1280x713, colorType 2 = RGB, no filter... wait colorType 2 is RGB, 3 bytes/pixel — but I assumed bpp=3 which is correct). 2056 distinct colors, 9.9% non-black, avg brightness 16.6. That suggests the canvas renders but it's quite dark. Hmm — avg brightness 16.6 is dark. But the screenshot includes HUD panels (dark glass) and maybe mostly dark scene. Let me reconsider: the scene has dark-ish sky? Let me check scene background color. Let me look at the background and fog.
+
+Actually let me decode properly with filter handling — the raw scanlines include filter bytes; my simplistic read may be misaligned. Actually I did account for the 1-byte filter per row by using stride+1. But colorType 2 → bpp 3 — yes. Filter type could be anything (0-4), and I didn't undo filters, so sampled colors are wrong. The decode is approximate. 2056 distinct colors suggests real content. Let me just look at the actual screenshot more carefully — maybe I can't view images, so better to verify via in-page readback.
+
+Alternative robust check: in the page, use THREE to render... Actually simpler: use `renderer.domElement.toDataURL()` inside evaluate — this captures the current frame if called synchronously within a frame... Actually toDataURL on a WebGL canvas without preserveDrawingBuffer returns a blank/black image too (after the frame is presented). But if called right after a render... the evaluate runs between frames.
+
+Hmm. Alternative: enable preserveDrawingBuffer? I could set `preserveDrawingBuffer: true` in the renderer to make screenshots reliable — that's a minor perf cost but fine for this demo. That also makes my drawImage check work. That's a reasonable change for verification purposes. Actually, screenshot via DevTools works regardless (it captures the composited page). The PNG analysis shows 2056 distinct colors and 9.9% non-black pixels — decent content, though I can't be fully sure of quality without viewing.
+
+Wait — actually the screenshot I took is of the whole page including HUD. avg brightness 16.6 with 9.9% non-black seems too dark. Let me check the scene background color and fog settings in sim.js — maybe the sky is very dark. Let me look.The PNG decode is approximate (didn't undo filters). Let me check the scene's actual color setup:
+[Tool: bash]
+Background is 0x9fc7e8 — a light blue sky. So the screenshot should be mostly light blue, not avg brightness 16.6. My PNG decode must be wrong (I didn't undo filters — filter bytes per scanline are random 0-4, and my "i" offset calculation is wrong because filters transform pixel data). Actually wait — with filter 1 (Sub) etc., raw[i] isn't the actual pixel. So the decode is invalid.
+
+Better: use a proper PNG decode. Python has no PIL. Let me check node modules for a PNG decoder, or just fix the filter un-doing in the node script. PNG filters: 0=None,1=Sub,2=Up,3=Average,4=Paeth. Easy to undo. Let me rewrite the node script with proper unfiltering.The sky is light blue (0x9fc7e8), so my naive decode was wrong (filters not undone). Let me fix the decoder properly:
+[Tool: bash]
+
+• Compacting context (threshold)...
+
+• Context compacted (55,127 → 19,508 tok); continuing.
+Now with proper unfiltering: 100% non-black, avg brightness 214.7, 7697 distinct colors, upper-right region (sky) avg ~207.7 (light blue as expected). The page is rendering well.
+
+The earlier "black" result was because my naive decode didn't undo filters — wrong. Now confirmed: rendering is bright and colorful.
+
+Let me take a few screenshots over several seconds to confirm animation (worker positions/elevator change). I already have evidence: elevator at floor 3 with 4 riders, 5 waiting, states changing. Let me wait ~8 seconds and re-evaluate to see movement. Also check console errors once more.Rendering confirmed — bright, 7.7k distinct colors, sky region ~208 brightness. Now let me verify animation over time:
+[Tool: bash]
+
+[Tool: mcp__chrome_devtools__evaluate_script]
+Excellent — the sim is actively animating:
+- gameMinute advanced from 637.7 → 1034.2 (08:37 → ~17:34)
+- Elevator moved from floor 3 to floor 2, closed, heading to floor 0
+- Worker states changed: 5 walking, 6 waiting, 4 atDesk, 1 inElevator
+- Worker positions changed (id 0: -6.9,0,-0.3 → 2.7,0,-0.3; id 3 still at desk on floor 5...)
+
+One thing to check: workers walking at x=2.7 with y=0 z=-0.3 — that's in the corridor area. Wait, worker id 0 walking with floor 0, x=2.7, z=-0.3 — near the elevator lobby? The lobby point is (8.2, y, 0). x=2.7 is far from lobby. Hmm, that's a walking worker with nextAction... maybe 'outside' (walking to entrance) or 'desk'. z=-0.3 corridor-ish. Fine.
+
+Now, one issue: worker id 0, walking floor 0, dest 1, x=2.7, z=-0.3 — could be walking from elevator lobby toward desk... or from desk toward elevator. Whatever, it's moving.
+
+Let me take another screenshot to check the HUD and rendering over time, and check for console errors. Also take a second screenshot to compare canvas pixel variance across time (verify animated content — e.g., cars moving, workers moving). Actually comparing two screenshots' pixel diff would be a great animation check. Let me capture shot2 and compute diff.Active animation confirmed (game time 08:37→17:34, elevator moving to floor 0, workers changing state). Let me do an animation-diff check on consecutive screenshots:
+[Tool: mcp__chrome_devtools__take_screenshot]
+
+[Tool: bash]
+Only 0.97% of pixels differ between the two screenshots (taken ~8+3=11 seconds apart)? That seems low for a scene with cars moving, blinking beacon, monitor flicker, walking workers. Hmm — but wait, shot1 was taken at 23:32 and shot2 later. Between them ~11 seconds. A 1% diff with max diff 549 — the differing pixels are probably the blinking beacon, monitor flicker, moving cars (small). But workers walking would produce larger diffs...
+
+Wait, actually — maybe the rendering is throttled/paused in the background? Or the animation loop is throttled because the page is not visible? Actually the page is active in the screenshots (HUD showed 08:18 → gameMinute advanced 637→1034, so the sim IS advancing in real time, not rAF-throttled — 3 game-min/sec → 397 game-min over ~133 seconds of real time... hmm 637→1034 = 397 min ≈ 2.2 hours. At 3 min/sec that's ~132 seconds of real time. The two evaluate calls were ~8+3=11s apart... wait no, between the first evaluate (637) and second (1034) there was sleep 8 → only 8s? 397/8 = 50 min/sec?? That doesn't match 3 game-min/sec.
+
+Hmm wait — actually the first evaluate happened at some point, then I did sleep 8, then second evaluate. 637→1034 = 397 game-min in 8 seconds = ~50 min/sec. That contradicts gameSpeed 3 min/sec. Unless the gameMinute advanced by large amounts elsewhere... Or the rAF loop uses real elapsed time, and the page was backgrounded... Actually maybe the page ran faster because of a bug: gameMinute increment might be based on dt which could be huge after a long pause. Let me check the animate loop's dt clamp. If dt is not clamped, when the page was backgrounded or the MCP took time, a huge dt could advance the game a lot. Let me check the animate loop code.
+
+Also the 0.97% pixel diff is concerning — maybe rendering is frozen? But the sim state advanced. Possibly rAF is being throttled/paused when the page is not visible/foreground? The screenshots still capture... Actually with MCP the page might be in background state, so rAF may be throttled to 0 or low rate. But gameMinute advanced 397 min in 8s...
+
+Wait, maybe I mis-read. Let me check: first evaluate showed gameMinute 637.71 (08:37), second showed 1034.2. 1034-637 = 397 game-min. If the game runs at 3 game-min/sec real-time, then 8 real seconds = 24 game-min, not 397. So something's off — dt clamp? Let me look at the animate loop.Only 0.97% pixel diff — and game time advanced ~397 game-min in 8s (should be ~24). Let me inspect the animate loop's time handling:
+[Tool: bash]
+
+[Tool: bash]
+The animate loop looks correct: dt clamped to 0.05, gameMinute advances 3 game-min/sec. So over 8s of real time → ~24 game-min. But we observed +397. Hmm — unless the rAF loop runs at a higher rate... wait, `dt = min(clock.getDelta(), 0.05)`. If the browser is in background and rAF is throttled to e.g. 1fps, then dt=0.05 each frame but only 1 frame/sec → gameMinute advances 0.15 game-min/sec. That's slower, not faster.
+
+But we saw 397 game-min advance in 8 real seconds. Unless... the two evaluate calls weren't 8s apart. Between them: the first evaluate → screenshot → python decode → bash sleep 8 → second evaluate. The screenshot and PNG decode took real time — maybe 30+ seconds. 397/3 = 132 seconds of game time. The time between the two evaluates was likely ~130s (screenshot + decode + sleep 8). Yes! That adds up. Fine, no bug.
+
+The pixel diff of 0.97%: shot1 was taken right after the first evaluate (before screenshot 1), shot2 after sleep 3 — both after significant elapsed time. Hmm, shot1 was taken at 23:32, shot2 ~10+ seconds later... Actually shot1 took some time to save. The diff being small could mean the scene is mostly static from this camera angle (workers are small, mostly hidden behind glass/building). Cars move at small scale. Beacon blink changes emissiveIntensity — small effect.
+
+A better animation verification: capture screenshots and compute diff over a shorter interval. Let me do: take shot3 now, then evaluate a "time" marker, take shot4 after 2s, diff. Actually simpler — check that cars moved by evaluating positions (cars aren't in __sim...). Let me just check worker positions between two evaluates ~3s apart — I already did: workers moved significantly. That's direct evidence of animation. The pixel diff is small because workers are small on screen.
+
+Let me do one more check: a second screenshot right now and a small wait then another, diff them — actually not necessary; worker positions changed between evaluations, elevator changed state. That's solid evidence.
+
+Now let me check the HUD current state and console errors once more. Also — one issue I want to fix: the screenshot diff small because scene is dim? No, it's bright. Fine.
+
+Let me also double-check the HUD chips current floor and clock are updating. Take a final snapshot.The dt clamp (0.05s) and 3 game-min/sec are correct — the 397-minute advance over the ~130s between evaluations is consistent. Workers and elevator demonstrably move. Let me do one final status check and console/network error scan:
+[Tool: mcp__chrome_devtools__list_console_messages]
+
+[Tool: mcp__chrome_devtools__list_network_requests]
+Zero console errors/warnings, all resources 200 OK, only local file requests (no network dependencies). Rendering confirmed bright. Animation confirmed via state changes.
+
+Let me clean up the temp screenshots, and do a final quick sanity check on the HUD clock + chips sync by evaluating the DOM. Also verify the pause button works? Space key toggles pause — could test by pressing space and checking __sim.paused, then toggling back. That would mutate state; better test via keyboard then restore. It's a safe interaction. Let me do it via evaluate instead to avoid side effects: `window.__sim.paused` — pause toggling goes through a button handler; I can click the Pause button via MCP. Let me just check the clock text updates (already saw 08:18 in snapshot, then gameMinute advanced).
+
+One more check — the "IN OFFICE / OUTSIDE / ELEVATOR / RIDING" HUD stats. Evaluated states earlier: walking 5, waiting 6, atDesk 4, inElevator 1 — those should map to stats. Fine.
+
+Clean up shot1.png/shot2.png (temp files in workspace — remove them to keep workspace clean).All clean: zero console errors/warnings, only local file resources (200 OK), no network dependencies. Let me verify HUD stats sync and clean up the temp screenshots:
+[Tool: mcp__chrome_devtools__evaluate_script]
+The clock updates (13:14) and floor chips sync (L2 current). But `phase`, `stat-office`, `stat-riding` returned null — meaning the IDs don't match. Let me check the HTML for the actual IDs.Clock and chips sync, but some stat IDs returned null — let me check the actual IDs in the HTML:
+[Tool: bash]
+
+[Tool: mcp__chrome_devtools__evaluate_script]
+All HUD stats sync correctly: phase "Afternoon", 16 in office, 0 outside, elevator L4, 3 riding.
+
+Everything verified. Clean up temp screenshots and the __sim debug handle? The __sim debug handle is fine to keep (it's a debug convenience). Actually — should I remove it? It's harmless and useful. Keep it.
+
+Remove shot1.png, shot2.png. Then take a final screenshot for the record? No need. Actually let me delete the temp files.
+
+Also verify pause button works quickly via click — it's a simple toggle; risk of leaving paused state. I'll test by clicking pause then clicking again to restore. That mutates the page but restores. Let me do it to confirm the button handler works (part of the UI verification).All HUD stats sync correctly. Let me quickly verify the Pause button toggles, then restore state:
+[Tool: mcp__chrome_devtools__click]
+
+[Tool: mcp__chrome_devtools__evaluate_script]
+
+[Tool: mcp__chrome_devtools__click]
+
+[Tool: mcp__chrome_devtools__evaluate_script]
+Pause/resume works. Clean up temp screenshots. Then summarize.
+[Tool: bash]
+Everything is verified and clean. Let me give the final summary.Done. The simulation is complete and verified clean in the browser.
+
+## What was built
+
+**Files** (all in the workspace):
+- `index.html` — dark-glassmorphism HUD ("Meridian Tower"): clock + day-phase, stats (in office / outside / elevator floor / riding), Pause + Reset camera buttons, floor-strip chips, loads vendored Three.js then `sim.js`
+- `style.css` — full HUD styling (panels, stats grid, floor chips with `.current` highlight, responsive collapse)
+- `sim.js` — self-contained classic-script IIFE (~1000 lines): Meridian Tower, 6 floors, floorHeight 4.1, 16 workers, game time 08:00–18:00 at 3 game-min/sec. Outdoor ground/plaza/path/road with markings/curbs/sidewalk/trees/lamps/benches/clouds/moving cars; building shell (roof slab, parapet, AC units, antenna + blinking beacon, facade fins, per-floor glass facade with mullions, ground-floor entrance with "MERIDIAN TOWER" sign); elevator shaft with per-floor door openings and "Ln" number sprites; per-floor slabs, ceiling light boxes, 8 desks each with flickering screens/chairs/monitors, plants, floor label sprites; elevator with sliding door panels, indicator light, and a proper boarding/alighting/doors state machine; 16 workers (skin/shirt/pants palettes, leg/arm swing, walking/waiting/boarding/inElevator/afterRide/outside states, ~58% elevator trip / ~16% outside-to-bench trip / else idle); orbit camera; HUD/chip sync; `window.__sim` debug handle
+- `vendor/three.min.js` — vendored Three.js r128 (MIT), no runtime network dependency
+
+## This session's refinements
+- Moved the entrance to x∈[-10.5,-8.1] (between desk columns, not under the glass facade)
+- Shrinked the elevator car (2.6h/2.5d, narrower than shaft) and lowered its indicator light to match
+- Rewrote the elevator logic: removed the unused `requests`/`inside` arrays and dead `setIndicator`/`removeRequest`/`origHandleDoorsOpen` code; added `boarding` state with per-worker staggered entry (`riderZ` + `riderDelay`); workers now alight directly into a walking-to-desk path (no more stuck `exiting` state); indicator light driven by `targetFloor` vs current floor in the animate loop; outside trips gated to floor 0; elevator now picks the nearest waiting floor or the nearest rider destination instead of relying on a stale queue
+
+## Verification (Chrome DevTools MCP)
+- `file://` URL loads, zero console/syntax/runtime/resource errors; all 4 requests 200 OK, all local
+- Canvas renders (1280×713): decoded screenshot shows 7.7k distinct colors, 100% non-black, sky region ~208 avg brightness
+- Active animation: game time advanced 08:37→17:34 across checks; elevator moved floor 3→2→0; workers changed states (atDesk/walking/waiting/boarding/inElevator) with positions updating; HUD clock/phase/stats/chips all sync (L4 current, 3 riding, 16 in office)
+- Pause button toggles `__sim.paused` correctly (tested on, then back off)

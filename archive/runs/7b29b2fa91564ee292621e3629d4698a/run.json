@@ -1,0 +1,147 @@
+{
+  "agent": "pi",
+  "benchmark": {
+    "load_state": "unknown"
+  },
+  "context_length": 65536,
+  "duration_s": 318.412,
+  "finished_at": "2026-12-05T03:58:18+00:00",
+  "has_index": true,
+  "id": "7b29b2fa91564ee292621e3629d4698a",
+  "memory": {
+    "host_arch": "arm64",
+    "host_os": "Darwin",
+    "interval_s": 1.5,
+    "method": "host_sampled_used_v1",
+    "pools": {
+      "unified": {
+        "baseline_used_gib": 28.0568,
+        "capacity_gib": 32.0,
+        "device_count": null,
+        "peak_used_gib": 30.2764,
+        "sources": [
+          "mac_vm_stat"
+        ],
+        "workload_samples": 210
+      }
+    },
+    "status": "measured"
+  },
+  "model": "Qwen4-35B-A3B-MLX-3bit-32GB",
+  "model_family": null,
+  "model_variant": null,
+  "prompt_file": "simple_elevator_prompt.md",
+  "prompt_sha256": "b2a4cb72fb7d29cde4b0c13f32c75cc6d07bbb5ed940cfa0fb8a2593a9e586a5",
+  "provider": "omlx",
+  "quantization": null,
+  "schema_version": 1,
+  "started_at": "2026-12-05T03:53:00+00:00",
+  "status": "done",
+  "stop_reason": null,
+  "telemetry": {
+    "total_input_tokens": 173771,
+    "total_output_tokens": 17962,
+    "turn_history": [
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 70.62,
+        "ok": true,
+        "output_tokens": 6282,
+        "pp_elapsed_s": 2.206,
+        "pp_tok_per_s": 4129.15,
+        "prompt_tokens": 9109,
+        "turn": 1
+      },
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 70.03,
+        "ok": true,
+        "output_tokens": 1271,
+        "pp_elapsed_s": 2.064,
+        "pp_tok_per_s": 7471.88,
+        "prompt_tokens": 15419,
+        "turn": 2
+      },
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 69.39,
+        "ok": true,
+        "output_tokens": 244,
+        "pp_elapsed_s": 0.942,
+        "pp_tok_per_s": 17727.18,
+        "prompt_tokens": 16707,
+        "turn": 3
+      },
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 67.74,
+        "ok": true,
+        "output_tokens": 69,
+        "pp_elapsed_s": 0.976,
+        "pp_tok_per_s": 17474.92,
+        "prompt_tokens": 17056,
+        "turn": 4
+      },
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 69.67,
+        "ok": true,
+        "output_tokens": 493,
+        "pp_elapsed_s": 0.737,
+        "pp_tok_per_s": 23312.02,
+        "prompt_tokens": 17175,
+        "turn": 5
+      },
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 69.54,
+        "ok": true,
+        "output_tokens": 7832,
+        "pp_elapsed_s": 1.59,
+        "pp_tok_per_s": 11284.02,
+        "prompt_tokens": 17937,
+        "turn": 6
+      },
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 68.27,
+        "ok": true,
+        "output_tokens": 379,
+        "pp_elapsed_s": 2.468,
+        "pp_tok_per_s": 10486.98,
+        "prompt_tokens": 25881,
+        "turn": 7
+      },
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 68.81,
+        "ok": true,
+        "output_tokens": 736,
+        "pp_elapsed_s": 2.113,
+        "pp_tok_per_s": 12703.25,
+        "prompt_tokens": 26839,
+        "turn": 8
+      },
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 68.45,
+        "ok": true,
+        "output_tokens": 656,
+        "pp_elapsed_s": 1.75,
+        "pp_tok_per_s": 15799.84,
+        "prompt_tokens": 27648,
+        "turn": 9
+      }
+    ],
+    "turns": 9
+  }
+}

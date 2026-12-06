@@ -1,0 +1,41 @@
+# Elevator Building Simulation — One-Shot Prompt
+
+Use the agentic coding tools available to you to write files that implement
+an animated 3D elevator simulation running entirely in the browser with no
+build process. The page must work when opened directly from a `file://` URL:
+use classic scripts, not ES modules, imports, import maps, or `fetch()` to load
+code.
+
+Build a small browser-based elevator simulation from scratch. The current
+directory is an empty workspace: create the files you need here. Work only in
+this directory; do not use `find` or search outside it.
+
+- Create a 3D building with five floors and an elevator using HTML and
+  JavaScript.
+- Start with four passengers, one on each of four floors, leaving one floor
+  empty.
+- Repeatedly choose a random passenger and take them by elevator to the empty
+  floor; their old floor becomes empty.
+
+Keep the implementation simple. The task is a 3D HTML/JavaScript simulation
+that repeatedly moves a random passenger to the currently empty floor.
+
+## Verification (Required)
+
+After writing your files, use the **Chrome DevTools MCP** tools available to you
+to verify the simulation in a real browser before finishing:
+
+1. Open the page you created via its `file://` URL (for example,
+   `file://<current_working_directory>/index.html`).
+2. Inspect the browser console and uncaught errors to confirm there are zero
+   JavaScript syntax errors, runtime errors, or failed resource loads.
+3. Inspect the live page (DOM snapshot, script evaluation, and/or screenshot)
+   across several seconds of animation to verify that:
+   - The 3D building with 5 floors and the elevator renders visibly with non-zero
+     dimensions.
+   - Four passengers start on four distinct floors with one floor empty.
+   - The elevator actively animates and moves passengers into the empty floor
+     over time.
+4. If anything fails or looks broken, edit the files on disk (do not just print
+   fixes in your response) and re-verify in Chrome DevTools MCP until everything
+   works with zero console errors.
