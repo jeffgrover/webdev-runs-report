@@ -207,7 +207,15 @@ def build(output: Path, ref: str | None) -> None:
             }
             detail_script = f"window.reportDetails[{json_text(run_id)}] = {json_text(details)};\n"
             (site / "runs" / f"{run_id}.js").write_text(detail_script, encoding="utf-8")
+            summary["details_version"] = hashlib.sha256(detail_script.encode("utf-8")).hexdigest()[:12]
         (site / "runs.js").write_text(f"window.reportRuns = {json_text(summaries)};\n", encoding="utf-8")
+        index_html = (site / "index.html").read_text(encoding="utf-8")
+        for attr, asset in (("href", "report.css"), ("src", "runs.js"), ("src", "efficiency.js"), ("src", "report.js")):
+            asset_path = site / asset
+            if asset_path.is_file():
+                digest = hashlib.sha256(asset_path.read_bytes()).hexdigest()[:12]
+                index_html = index_html.replace(f'{attr}="{asset}"', f'{attr}="{asset}?v={digest}"')
+        (site / "index.html").write_text(index_html, encoding="utf-8")
         previous = Path(tmp) / "previous"
         if output.exists():
             output.rename(previous)

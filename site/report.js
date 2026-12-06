@@ -435,7 +435,7 @@ function showDetails(run) {
   view.append(layout, artifacts);
 
   const script = element("script");
-  script.src = `runs/${run.id}.js`;
+  script.src = run.details_version ? `runs/${run.id}.js?v=${encodeURIComponent(run.details_version)}` : `runs/${run.id}.js`;
   script.addEventListener("error", () => {
     telemetryBody.append(element("p", "report-error", "Run details could not be loaded."));
   });

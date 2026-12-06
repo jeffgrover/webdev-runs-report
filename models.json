@@ -23,6 +23,15 @@
       "parameter_source": "https://huggingface.co/ukisai/Swift-1.5-Qwen3.8-27B-GGUF"
     }
   },
+  "lm-studio": {
+    "qwen4-35b-a3b": {
+      "active_parameter_count": 3000000000,
+      "model_family": "Qwen4",
+      "model_variant": "35B A3B",
+      "parameter_count": 35000000000,
+      "parameter_source": "https://huggingface.co/Qwen/Qwen4-35B-A3B"
+    }
+  },
   "omlx": {
     "caveling-2-mini-oQ4e": {
       "active_parameter_count": 3400000000,
