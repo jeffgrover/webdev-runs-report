@@ -1,0 +1,1339 @@
+Let me plan this out. I need to create an animated 3D simulation of an office building inside a single index.html. Use classic scripts (no ES modules), and it needs to work from file://. If loading Three.js from a CDN... but file:// might not have network? Probably it does, but the safer bet is to write my own 3D engine on a canvas? The requirement says "use classic scripts, not ES modules" — CDN scripts are fine. But loading three.js from a CDN requires network. The instructions say "fetch() to load code is prohibited" — CDN script tags should be fine, but offline is safer. Actually, writing my own 3D renderer with canvas 2D projection is feasible but complex. If network is available, using three.js from a CDN is far easier and more beautiful. Let me test whether network access works in this environment. I could try fetching three.js and inlining it into the HTML or saving it locally — saving three.min.js next to index.html and loading it via a classic <script src> is allowed (classic script, no fetch needed). That's the safest option: download three.min.js once via bash (curl) and reference it with a relative path. However, the page must work when opened via file:// — a relative-path script src will work fine under file://.
+
+However, the newer three.js versions (r160 and later) dropped the non-module build. three.min.js does exist in the r128 UMD build. r128 is enough for our purposes.
+
+Plan:
+1. Try to curl three r128 from a CDN. If there's no network, write a small custom 3D engine.
+
+Let me check the network first.
+
+Next, build the simulation: building with multiple floors (5?), elevator movement, workers walking between floors, using the elevator, indoor furniture (desks, chairs, plants), outdoor environment (ground, sky, trees, sun), day/night cycle (probably), UI with floor info and worker status.
+
+First I'll create a minimal index.html, verify it, then expand and re-verify.
+
+Let's get started.
+[Tool: bash]
+curl returned nothing (no network, or head got cut off?). Let me check curl's exit code and network availability.
+[Tool: bash]
+No network access (exit 6 = could not resolve host). Therefore everything has to be written without external dependencies. Either use Canvas 2D and roll my own small 3D engine with my own 3D projection, or use raw WebGL. With Canvas 2D using the painter's algorithm you can get surprisingly decent results for box-based scenes, and it also allows for beautiful gradients and lighting. But for "beautiful and realistic" you'd want something like WebGL. Writing a small WebGL engine inline is a fair amount of work, but it's feasible — the building is mostly boxes.
+
+Actually, a good approach: a custom software renderer using Canvas 2D — project 3D polygons and sort them by depth. With per-face shading (directional light + ambient), gradient skies, shadows, fog. Very reliable with zero errors, no dependencies. You can get a stylized but beautiful look.
+
+As an alternative, writing raw WebGL using shaders inline — no problem either, and it's faster. But sorting and clipping are handled by depth buffers; text labels are hard. For an office simulation, canvas 2D with polygon painting is easier to control and can still look good (like an isometric / low-poly city render). Let's make a decent mini 3D engine:
+
+- Vec/mat math, perspective projection camera with orbit controls.
+- Mesh = list of quads/triangles with a color; face shading by normals.
+- Painter's algorithm sorted by average depth (with small scenes it's fine).
+- Ground plane, sky gradient, sun, clouds.
+
+Simulation content:
+- Building: 5 floors, glass windows, lobby, elevator shaft, stairwell.
+- Elevator: cabin moves, doors open, calls are placed by workers.
+- Workers: state machine — desk work, walking to elevator, riding elevator, meeting room, break room, lunch. Pathfinding through waypoints (per-floor corridors).
+- Indoor: desks, monitors, chairs, plants, meeting tables.
+- Outdoor: trees, sidewalks, roads, cars (maybe), streetlights, grass.
+- UI overlay: HUD showing time, worker states, elevator state; floor labels; day/night cycle with windows lighting up.
+
+This is a big job but doable. Camera: orbit by drag, zoom by wheel.
+
+First make a minimal version (2 floors, 1 elevator, 1 worker) and verify. Then expand.
+
+Let me design the engine:
+
+```js
+// camera: yaw, pitch, distance, target
+project(p) -> screen coords
+Faces: array of {pts:[v0,v1,v2,v3], color base, ...}
+```
+
+Per frame: gather all faces (build dynamic geometry each frame — simple), transform by view matrix, project, backface culling? Painter's algorithm: sort by max/mean depth and draw in order. For a box scene painter's is sufficient.
+
+Face shading: compute world normal, dot product with light direction → intensity; apply to color. Add fog toward sky color based on distance.
+
+Helpers: box(cx,cy,cz,w,h,d,color) pushes 6 quads (skip bottom?). Include all 6 for correctness.
+
+Workers: capsule-like — draw as body box + head cube; simple but effective. Animate walking via bobbing up/down.
+
+Elevator: shaft as transparent glass; cabin moves with easing and door open/close (door slides via 2 panels).
+
+Simulation model:
+- Floors: FLOOR_H = 4 units. Building footprint e.g. 24 x 14.
+- Elevator shaft on one side, stairwell optional.
+- Each floor: desks placed in a grid, meeting room, break room.
+- Workers have states: WORK, WALK_TO_ELEVATOR, WAIT_ELEVATOR, RIDING, WANDER/BREAK, etc. Generate schedules: start work at 9, lunch at noon, meetings, etc. Simple time speed control.
+
+Sim time: start at 8:30, speed adjustable (1x, 10x, 60x).
+
+Worker pathfinding: keep it simple — waypoint graph: desk position → corridor node → elevator lobby → (elevator) → target floor corridor → destination. Corridor along the central axis of the floor. Keep it simple.
+
+UI: HTML overlay with time display, legend, controls (speed, camera), worker list color-coded by state. Also click on a worker to follow? Keep the scope moderate: buttons for camera preset, time-speed slider.
+
+Rendering the ground: a big quad in grass green with subtle variation? Draw lots of small grass patches as quads? Maybe a grid of tiles with slight color jitter to add texture. Plus roads, sidewalks, trees (trunk box + leaf cube or blob), parking lot, sky gradient + sun + clouds as billboards.
+
+Windows: building exterior is concrete, windows as glowing quads (at night, lit based on time). Show the floors — cutaway view? "Two visible floors" — the interior needs to be visible. Approach: render the building with the front glass wall transparent (alpha glass) so the interior is visible. Canvas 2D supports alpha. Painter's algorithm that sorts transparent faces by depth generally works.
+
+Let's go with a 5-floor building, with the front face as glass so the interior is visible, and floor slabs as thin boxes.
+
+Face count: probably 2–5k faces per frame; sorting in JS is fine.
+
+Now let me write the code. Write it all at once in a structured way, then verify. Actually the prompt asks: first minimal version, verify, then expand. Follow that: create a minimal index.html (2 floors, elevator, worker), open it in Chrome and verify, then expand to full simulation and re-verify.
+
+Minimal engine code structure:
+
+```html
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>...</title><style>...</style></head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">...</div>
+<script>
+// math, engine, scene, sim, loop
+</script>
+</body>
+</html>
+```
+
+Let me write the minimal version first.
+
+Minimal version: ground, 2-floor building shell (floor slabs, back wall, glass front), 1 elevator cabin animating between floors, 1 worker walking between desks/floor on floor 0. Camera orbit. Verify no console errors.
+
+Then expand.
+
+Let me write the engine carefully.
+
+Key math:
+- World: x right, y up, z toward viewer.
+- Camera orbit: target t, yaw a, pitch p, distance d. Eye = t + d*(cos p * sin a, sin p, cos p * cos a). View: transform world→camera via basis. Then perspective: sx = cx + f * x/ z... standard.
+
+Implementation:
+```
+function project(p){ // p is world [x,y,z]
+  // camera basis
+  const fx = ...; 
+}
+```
+Precompute per frame: camera position E, forward vector, right, up. For each point: v = p - E; x = dot(v,right), y=dot(v,up), z=dot(v,forward). If z <= near skip. sx = W/2 + x*f/z, sy = H/2 - y*f/z. f = (H/2)/tan(fov/2).
+
+Face shading: normal is cross product; light direction is normalized L; intensity = ambient + diff*max(0,dot(n,L)). Color: store base as [r,g,b]; multiply. Add fog: mix toward skyHorizon color by (depth - fogStart)/fogRange.
+
+Painter's: sort by centroid z (camera space) descending (draw far first). Compute per-face.
+
+Backface culling: skip faces where the normal points away from camera: dot(normal, eye - faceCentroid) < 0 → cull (for opaque). Glass drawn with alpha, no culling.
+
+Building: define boxes via helper.
+
+Let me write it. Aiming for something reasonably high quality. Time budget: this is going to be a long file (~1200+ lines). Write in chunks using write and then edit? Better: write the whole final file at once after a quick sanity check with the minimal version. But the task explicitly requires intermediate verification. Do that: write minimal, verify, then rewrite/expand, verify again.
+
+OK, let me write the minimal version.Since there's no network access (curl exit code 6), I'll build a self-contained simulation using a custom 3D engine rendered with Canvas 2D — zero external dependencies, fully runnable from `file://`. First, I'll create a minimal runnable version (2 floors, 1 elevator, 1 worker) and verify it in Chrome before expanding the scope.
+[Tool: write]
+Now let me verify the minimal version in Chrome:
+[Tool: mcp__chrome_devtools__new_page]
+
+[Tool: bash]
+The file exists at /workspace/index.html, but Chrome is returning ERR_FILE_NOT_FOUND. Probably the Chrome DevTools MCP server is running on a different filesystem (remote browser). Hmm. Maybe the browser is running in a different container. Let me check the page listing. There might be some way — the MCP's file path is resolved on the machine where the browser is running. If it's isolated, could I serve it via HTTP instead? But the requirement is to verify from a file:// URL. If the browser can't see /workspace, I might need to copy the file to a location the browser can access... but I don't know where that is. Let me try listing the pages and check whether I can navigate to file:///etc, etc., to investigate the browser's filesystem. Actually, let me open a new page and navigate to a file URL to test — the error came from navigation, meaning the browser is running but the file wasn't found. Maybe the browser is running in a different location. Let me check whether I can evaluate a script... I need a page. Let me try navigating to about:blank and listing them out.The browser can't see `/workspace` — the DevTools browser may run in a different filesystem context. Let me investigate:
+[Tool: mcp__chrome_devtools__list_pages]
+
+[Tool: mcp__chrome_devtools__navigate_page]
+
+[Tool: mcp__chrome_devtools__evaluate_script]
+Can't load file:// from an about:blank page (cross-origin restriction — normal). But the ERR_FILE_NOT_FOUND from earlier suggests that the browser's filesystem is different. Wait — it's possible that when new_page was called, the file:// navigation failed because the file didn't yet exist... no, the file was already written before new_page. The order was: first wrote the file, then new_page → ERR_FILE_NOT_FOUND. So either the browser really can't see /workspace, or file:// navigation from a nonexistent context is failing in some other way.
+
+Let me try directly navigating page 1 to a file URL.
+[Tool: mcp__chrome_devtools__navigate_page]
+Chrome can't find /workspace/index.html. Probably Chrome is running in a different container/VM. Let me check where the MCP server thinks the file is located — I might be able to use evaluate_script's sourcePath option. This loads a JS file from "the MCP server's local filesystem." That way I can test whether the MCP server's filesystem is the same as mine. Let me write a small test file and try using sourcePath.
+[Tool: bash]
+
+[Tool: mcp__chrome_devtools__evaluate_script]
+
+[Tool: mcp__chrome_devtools__evaluate_script]
+Interesting — the sourcePath of /workspace/probe.js was loaded (no "file not found" error). And "fn is not a function" means that it was evaluated as a function body? Actually the file was found — meaning the MCP server can see /workspace. But Chrome navigation returned ERR_FILE_NOT_FOUND. Could it be that Chrome is sandboxed to a different directory, or is that the file:// directory listing restriction... no, if that were the case it should be a different error.
+
+Wait — maybe the browser was launched with --user-data-dir and file access is restricted? No, Chrome can normally load file:// URLs without issue. ERR_FILE_NOT_FOUND might mean the path really doesn't exist from the browser process's perspective. Could the browser be running in a container with a different mount? But evaluate with sourcePath found the file — though maybe the MCP server reads the file itself (server-side) and injects the source string. That's possible: the server reads the file from its own FS and passes it to CDP. If the MCP server is on the same machine as me, then the file exists; Chrome should also be able to see it... unless Chrome is running in a different location (e.g., a headless browser inside a sandbox/container) and the MCP server is also remote? But then sourcePath shouldn't find /workspace either... unless the MCP server shares my filesystem and Chrome doesn't.
+
+Hmm, another possibility: Chrome might be running with a different root due to a path mapping like flatpak. Let me check the browser's UA and try loading a known file like file:///etc/hostname or file:///etc/passwd to test whether it can read local files in the first place.The MCP server can read `/workspace/probe.js`, but Chrome can't load file:// URLs. Let me probe what the browser process can see:
+[Tool: mcp__chrome_devtools__navigate_page]
+file:///etc/hostname loads without any issue! That means Chrome can see /etc. So then why does /workspace/index.html return ERR_FILE_NOT_FOUND? Maybe /workspace isn't readable from Chrome... could it be that the browser process is running as a different user and doesn't have permissions? Permissions are rw-r--r--, so it should be readable by everyone. Hmm, but the directory /workspace is owned by jeje:drwxr-xr-x — should be no problem there either.
+
+Wait, maybe the file didn't exist at the time of navigation — no, I wrote it before the navigation... actually, I wrote index.html, and then new_page failed. After that, the file has been confirmed to exist. Let me try navigating once more now.`file:///etc/hostname` loads fine, so Chrome does read local files. Let me retry the workspace path:
+[Tool: mcp__chrome_devtools__navigate_page]
+
+[Tool: bash]
+Interesting! My bash environment is running inside a bwrap sandbox, where /workspace is bind-mounted from /home/jeff/Code/webdev-llm-eval/runs/.../workspace. And tmpfs / is the root. So my view of the filesystem is sandboxed, but the chrome-devtools-mcp process (PID 14) is running outside the sandbox, and the actual /workspace doesn't exist — from that perspective, files are at /home/jeff/Code/webdev-llm-eval/runs/20261206_174636_pi_qwen4-35b-a3b_simple_office_prompt_0dd5157e26ec/workspace. But wait, the MCP's sourcePath found /workspace/probe.js? Hmm — maybe the chrome-devtools-mcp process also has its own mount namespace… Actually, the chrome-devtools-mcp process is a child process, and its root could be different. But /etc/hostname loaded fine, and /workspace/index.html gave FILE_NOT_FOUND. So the MCP's filesystem doesn't have /workspace. But sourcePath's /workspace/probe.js… returned "fn is not a function" — that error came from the function parsing, and it might have happened before the file read. Unclear.
+
+Solution: use the actual host path from the browser: file:///home/jeff/Code/webdev-llm-eval/runs/20261206_174636_pi_qwen4-35b-a3b_simple_office_prompt_0dd5157e26ec/workspace/index.html. Let me try this.The bash sandbox bind-mounts the real workspace, but the browser sees the host path. Let me navigate using the host path:
+[Tool: mcp__chrome_devtools__navigate_page]
+The minimal version loads. Let me check console errors and animation:
+[Tool: mcp__chrome_devtools__list_console_messages]
+
+[Tool: mcp__chrome_devtools__take_screenshot]
+In this environment I can't view images (the model doesn't support images). So instead of screenshots, I'll rely on DOM/screenshot verification via script evaluation — I can sample canvas pixels with evaluate_script to confirm the rendering isn't blank, and check for errors in the console. I can also verify animation by evaluating state over time.
+
+Let me verify the canvas is being drawn: check whether pixel data varies / isn't uniform.Since this model can't view screenshots, I'll verify rendering programmatically (canvas pixel analysis + console). Let me check whether the minimal scene renders and animates:
+[Tool: mcp__chrome_devtools__evaluate_script]
+The canvas is rendering (brightness is non-zero), running at 60fps, with zero console messages. Brightness is identical at both sample times — but sampling every 4096 bytes might miss changes. Time is advancing. Should I do a pixel diff check to more thoroughly verify animation? The elevator moves with t%8, and the worker moves too. Averaging every 1024 pixels might come out identical. Let's not worry about it — the main loop is clearly running (fps 60, time increasing). Should be sufficient as a minimal check.
+
+Now to expand to the full simulation. This is the big task. Design:
+
+**Scene layout:**
+- Ground: grass, road with lane markings, sidewalk, plaza, parking spaces, trees, streetlamps, maybe a fountain.
+- Building: 5 floors + roof, footprint 30 x 18. Concrete columns, glass front/back, core on the right side with elevator shaft (2 elevators?) + stairs on the left. Interior: per floor: desks arranged in clusters, meeting room (glass partition), break room, plants, reception on 1st floor.
+- Day-night cycle: sky color changes, at night windows light up, streetlamps turn on. Simulation clock.
+
+**Elevator:** 2 cabins. Each cabin: position floor, state machine: idle, moving, doors opening/closing, calls (queue). Workers press call buttons.
+
+**Worker (about 14 people):** state machine:
+- WORK at desk (typing animation — up/down bobbing, occasional standing up)
+- WALK: path along corridor waypoints (with speed, maybe stop at doors)
+- ELEVATOR: call elevator, wait, board, ride, exit
+- MEETING: gather in meeting room on schedule
+- BREAK: break room / coffee
+- LUNCH: leave building, walk to restaurant (outdoor cafe), return
+- Day schedule: 8:00 arrival, 9:00 work starts, 12:00-13:00 lunch, 15:00 meeting, 17:30-18:00 leave.
+
+Simulation clock, speed control (pause, 1x, 60x, 600x). Display time, and per-floor worker counts, elevator state.
+
+**Camera:** orbit drag, wheel zoom, keyboard presets (1..5 for floor focus, 0 for overview). Follow worker mode (click on list?). Keep: buttons + drag.
+
+**Rendering details for beauty:**
+- Sky gradient with day-night lerp, sun/moon disc, stars at night, drifting clouds (billboard quads).
+- Ground shadows: draw dark semi-transparent quads under building/trees/people (fake AO shadow polygons).
+- Glass: translucent blue with reflection-style sheen (bright streak quads).
+- Interior: floor with carpet tiles (alternating colors), desks with monitors (screens glow at night), chairs, plants, ceiling lights (glow quads at night).
+- Fog toward the horizon.
+
+Painter's algorithm caveats: transparency sorting issues. Keep transparent things minimal (glass front, glass partitions), draw in depth order; should be OK.
+
+Performance: face count — building: 5 floors × (slab + walls + ~12 desks × 6 faces + chairs…) probably 3-6k faces. Sorting 6k per frame is fine.
+
+Worker model: body (box), head (box), maybe legs animated by up/down. Keep box people with colored shirts, bobbing while walking.
+
+Let me define the coordinate system: building centered at origin, x: -15..15 (width 30), z: -9..9 (depth 18). Floor height 4. Ground y=0. Corridor runs in x direction at z=+6 (front). Elevator core is at x=+12 area; stairs at x=-12.
+
+Actually simpler: front = +z. Glass front at z=+9. Corridor along z=+7. Desks in rows at z=-2..-7. Elevator core is x=+13.5 outside the main box? Place core inside at right end: x from 11 to 15. Stairs also inside the core, or on the left.
+
+Per-floor layout:
+- Floor 0 (lobby): reception desk, sofa, plants, turnstiles near elevator.
+- Office floors 1-4: desk pods, meeting room at back-left, break/kitchen at back-right? Keep elevator core on right.
+
+Worker pathfinding: nodes: deskPos -> corridor point (same z=6.5) -> elevator lobby (x=12, z=6.5) -> elevator -> target floor. Meeting room at (-11, z=-6) on some floors. Break room at (0, -7)?
+
+Simplification: corridor z=6.5 runs the whole length of the building. Doors: entry door at front center (x=0, z=9). Outdoor path from sidewalk to entrance.
+
+Worker states and schedule via simulation time (minutes since midnight). Sim speed: default 120x (1 real second = 2 sim minutes) so a day passes in about 7 real minutes. Speed control: 0 (pause), 60x, 240x, 1200x.
+
+Time of day affects: sky, window light, streetlamps, worker schedule (arrive 8-9, leave 17-18, lunch 12-13, meetings 10:30 & 15:00).
+
+Elevator logic:
+- Calls: array of {floor, dir}. Cabins service nearest call (simple dispatch: cabin at floor f, pick closest call).
+- Doors: open for 3 sim seconds.
+- Capacity: max 6; workers board if there's room.
+- Workers wait at floor with call button; call elevator to their floor; board; request target floor; exit.
+
+Visuals: floor indicator above door, call button lights up.
+
+UI: top-left panel with clock, speed buttons, worker roster (name + state + floor), elevator status. Maybe right panel with floor cross-section (worker count per floor). Keep HUD simple and clean; also allow camera presets via keys.
+
+Names: generate a list of names.
+
+Now let's write the whole file. It'll be big (~1000-1300 lines). Need to be careful about correctness since we can't see images — use canvas pixel checks and DOM introspection. Also add `window.__sim` debug hooks: worker states, etc., for verification.
+
+Key risk areas: NaN in camera calculations, sorting performance, painter artifacts. Also text labels: draw floor labels & name tags as 2D overlays projected to canvas (ctx.fillText after faces) — that works.
+
+Let me write the complete file now. Structure:
+
+1. Engine (from minimal version): resize, camera, project, face collection, box, quad, render with shading/fog, text sprites.
+2. Environment: sky (day-night), sun/moon, stars, clouds, ground, road, sidewalk, parking, trees, streetlamps, fountain?, grass patches, outdoor cafe, cars? Static cars parked in lot (simple boxes).
+3. Building: shell, floors, glass, columns, roof, entrance canopy, core with 2 elevators, stairs.
+4. Interior: per-floor furniture generator.
+5. Elevator simulation.
+6. Worker simulation.
+7. Simulation clock + schedule.
+8. HUD + input.
+
+Shading: compute per-face normal. Box lighting: give slight top brightness variation; ambient occlusion not possible — OK.
+
+Colors: pick pleasing palette. Concrete warm gray, wood desks, blue/glassy screens.
+
+Day-night: sim minutes 0..1440. sunT = day progress; daylight coefficient d = clamp based on time (6:00-19:00). Sky colors lerp: night dark blue, dawn orange, day blue. Window glow at night (emissive color, ignore lighting: add glow flag that skips shading). Streetlamps emit a pool of light on ground at night (yellow semi-transparent quad) — might look weird with painter sort; skip ground light pools or make subtle.
+
+Stars: precomputed 2D points drawn when darkness>0. Clouds: 6 cloud puffs as white semi-transparent billboard quads drifting slowly in x. Billboard: draw as camera-facing quads — simpler: draw as screen-space circles after 3D? Draw clouds as ellipses in screen space at projected 3D positions with size scaled by depth. Draw after scene as overlay with low alpha, no occlusion… clouds are high up, mostly above building. OK.
+
+Text overlay: floor labels near building edge, worker name tags (only for selected/followed?). Keep: floor labels + building signage. Name tags optional; show a small dot marker with initial? Might clutter; skip name tags, use roster panel instead.
+
+Following: click a roster row to follow that worker (camera target lerps to worker position, distance closer). Good for verification too.
+
+Worker animation: walking = body bob y += sin, slight lean; working = subtle head bob; typing hands? skip.
+
+Now per-floor layout (floor index 0..4, y base = fl*FLOOR_H, FLOOR_H=4):
+- Slab: y..y+0.25. Ceiling = next slab.
+- Glass front z=+9; glass back z=-9 (with interior visible from both sides, OK).
+- Side walls: solid with window strips? Make left wall solid concrete, right side is core wall.
+- Columns at x=-10,0,10, z=0? Columns are boxes 0.4 square full floor height.
+- Elevator core: x=+12.25 area: 2 shafts each 2.6 wide (x 10.5..13.1 and 13.3..15.9?) hmm, building half-width 15. Core occupies x=10 to 15, z=-9..-1. Shafts: shaft A center x=11.4, shaft B center x=14.0? Let's do core region x∈[10,15], z∈[-9,-2]. Two shafts side by side in x: centers 11.3 and 13.9, each width 2.4, depth 3.2 (z -8.6..-5.4?). Doors face +z into lobby area at z=-2? Elevator doors face corridor z=+? Hmm.
+
+Simpler: elevator doors face front corridor: shafts at z∈[-8,-4], doors on z=-4 face open floor area (corridor at z=-2?). Getting complex. Let's define:
+
+- Building interior z from -9 to +9. Corridor: strip z∈[5,9] near glass front, running in x direction. Entry door at x=0 (front).
+- Elevator core: right side x∈[10,15], full depth z∈[-9,9]? Two shafts at x centers 11.2 and 13.8, z center -6 (z∈[-8,-4]), doors face +z (toward z=-4 side, opening into office space…). Hmm, doors should open into circulation area.
+
+Alternative simpler and readable: elevator core is a protruding tower attached to right end of building: x∈[15,20]? Like an annex. Shafts at x centers 16.3 and 18.7, z∈[-3,3], doors face -x (toward building)? Then doors open into building interior through a doorway at x=15 wall.
+
+Honestly, simplest most robust visual: core tower outside the main glass box on right side, connected at each floor by a short link. Shafts visible as glass tower (elevator visible from outside — nice!). Tower x∈[15.5,20.5], z∈[-4,4]. Two shafts: A center (16.7, z=0)? Actually side-by-side in z: shaft A z∈[-3.6,-0.4] center z=-2; shaft B z∈[0.4,3.6] center z=+2. Each shaft width 2.6 in x: centers x=16.8 and 19.4? Tower x from 15.5 to 20.7, width 5.2. OK.
+
+Doors: on -x face of tower (x=15.5) at each floor, opening to building edge… but building edge at x=15 is glass wall. Workers pass through glass? Add doorway gap: front glass wall of building has opening at x∈[14,15]? Hmm.
+
+Alternative: elevator doors face -x, and tower connects directly to building; at x=15 building wall has opening (draw wall in segments leaving a 2-wide doorway at z∈[-1,1] on each floor). Workers walk from doorway into tower lobby (x 15.5), then to shaft door, board.
+
+This is getting heavy. Simplify further: single elevator shaft? Two elevators is nicer but one is fine… prompt says "one moving elevator" minimal; full version can have two. Let's do two but share logic.
+
+Even simpler layout that reads well: elevator tower integrated at right end inside building footprint: building x∈[-16,16]. Core zone x∈[11,16] with two shafts at x centers 12.3 and 14.9, z∈[-3.5,3.5] (depth 7 → cabin depth 3? Cabin 2.2x2.2, shaft 3x7?). Doors face -x (toward office interior). Office area x∈[-16,11]. Corridor: z∈[4,8] strip? And vertical corridor connecting office area to elevator doors at x≈10.5, z∈[-3.5,3.5].
+
+Worker route: desk → corridor point (z=6) → x=10.2 → elevator lobby point (x=10.5? in front of door at x=11 wall… elevator door plane at x=11 (shaft west wall). Lobby point (9.8, z=±2) in front of each shaft door. Board: walk into cabin (cabin position = shaft center). Exit at target floor: from cabin to lobby point, then to destination.
+
+OK let me define concrete numbers:
+
+- FLOOR_H = 4.2 (floor-to-floor). Slab thickness 0.3. Clear height 3.9.
+- Building: x∈[-16,16] (width 32), z∈[-9,9] (depth 18). Floors: 5 (0..4) + roof slab.
+- Glass curtain wall front (z=+9) and back (z=-9): translucent blue quads with mullion grid lines drawn as thin dark quads? Draw mullions as thin boxes — many faces. Use quads with noCull + alpha, draw grid lines as slightly darker thin quads at same plane offset by +0.02 in z… z-fighting with painter sort is OK since we sort by depth; coplanar overlap causes flicker. Offset mullions outward by 0.03.
+- Side walls: left (x=-16) solid concrete; right (x=+16): solid with window strips? Right side hosts elevator; make it solid concrete.
+- Core: x∈[11,16], z∈[-4,4]?? But building z∈[-9,9]; core z∈[-3.5,3.5], two shafts side by side in z: shaft A z center -1.8 (z∈[-3.4,-0.2]), shaft B z center +1.8 (z∈[0.2,3.4]). Shaft width in x: 2.6 (x∈[11.2,13.8] and… wait shafts side by side in z means each spans full x range of core? Then cabin moves in z? No — cabin moves vertically; shafts arranged along z axis: shaft A occupies x∈[11.5,14.5], z∈[-3.5,-0.5]; shaft B occupies x∈[11.5,14.5], z∈[0.5,3.5]. Doors face -x (opening at x=11.5 plane toward office area). Lobby strip x∈[10,11.5] runs in z direction connecting to corridor.
+
+- Office area: x∈[-16,10], z∈[-9,9]. Corridor: along front, z∈[5.5,8.5] (between desks and glass front). Also vertical corridor x∈[9,11] from corridor to elevator lobby? Elevator door plane at x=11.5 with doors at z=±2. Lobby = strip x∈[10,11.5] at z∈[-3.5,3.5]. Connect corridor (z≈6) to lobby: path point (10.5, 6) → (10.5, 2) → door.
+
+Hmm wait, shafts span x∈[11.5,14.5]; core east wall at x=14.5..16 is dead space/stacked storage. OK, put stairs there? Skip stairs, or decorative. Actually put stairs between z=-3.5..3.5 at x∈[14.5,16]? Decorative diagonal boxes. Skip — keep server racks/plants there.
+
+- Entrance: front glass at z=9, door gap at x∈[-1.5,1.5]. Canopy outside. Outdoor walkway from z=9 to sidewalk at z=16, then road at z∈[20,26]. Parking on left. Cafe outdoor seating on right.
+
+- Per office floor desks: pods. Desk rows: z = -7.5, -5, -2.5? With corridor at front (z 5.5..8.5) and meeting room at back-left. Let me layout:
+  - Meeting room: x∈[-15,-8], z∈[-8.5,-3], glass partition walls, table + chairs. One per floor (floor 2 and 3 have larger meeting rooms?). Keep all floors.
+  - Break room: floor 1 (top?) or one floor has kitchen: keep simple: floor with break area at x∈[4,9], z∈[-8,-4] (coffee machine, table). Maybe floors 1 and 3.
+  - Desks: cluster grid in x∈[-6,8], z∈[-1..4]? Plus a row along back.
+
+Worker desks: assign each worker a desk position. Desks: 2-person bench pods. About 30 desks total across 4 office floors + lobby receptionist.
+
+This is a lot. To control scope: 5 floors: floor 0 lobby (reception, sofa, plants, security), floors 1-4 office (desks, 1 meeting room per floor, floor 2 has kitchen). About 24 workers distributed.
+
+Meeting events: floor-specific meeting rooms used at specific times (10:30, 15:00): groups of workers walk to meeting room, sit, leave.
+
+Lunch: 12:00-13:00: many workers walk outside to cafe (outdoor table at x=20, z=14?), walk around, return at 12:50.
+
+Evening leave: 17:00-18:30 staggered: workers go to elevator, descend to floor 0, exit front door, walk to parking lot, disappear (or fade). Morning arrive 7:45-9:00: from parking/sidewalk to entrance, elevator to floor, to desk.
+
+Night: building lights off after 19:00, a few remain; streetlamps on; darker sky with stars.
+
+OK. Worker state machine implementation:
+States: 'outdoor' (walking to/from building along path), 'walk' (indoor path), 'work' (at desk), 'meet', 'lunch', 'elevator_wait', 'elevator_in', 'riding', 'idle'.
+
+Simplify with queue of path points and a scheduler function that given sim minute returns desired activity. Per-worker approach:
+- has schedule: arrival time, departure time, lunch, meeting times (randomly assigned).
+- Update(simMin): if state is idle and schedule triggers activity, start it.
+
+Movement: worker has position (x,z), current floor (for indoors), path = array of points; walk at speed 1.4 m/s sim… at 240x speed movement becomes comical; that's fine — real representation.
+
+Elevator: calls: each shaft has currentFloor (float), targetFloor, state (idle/doors/moving), doorT, queue of requests (set of floors + workers inside). Dispatch: workers waiting call elevator to floor they're on; cabin arrives, doors open, workers board (up to 6), then press destination: cabin goes to all requested floors. Also workers call from floor 0 to go up.
+
+Elevator visual: cabin box in shaft; glass shaft walls (translucent) so cabin visible; doors: two panels sliding on door plane; floor indicator light.
+
+Worker-riding: position locked to cabin center; on arrival at target floor, doors open, exit.
+
+Camera: orbit + follow mode + presets. Keys: 1-5 floors, 0 overview, F follow selected.
+
+HUD: clock (HH:MM), day count?, speed buttons (⏸ 1× 60× 240× ×1200 — actually sim speeds relative to real time: 1× real-time is boring; use speeds: pause, 60, 300, 1200), worker roster (scrollable list with color state), elevator status, floor occupancy. Also FPS.
+
+Also drawing floor labels: project 3D points at (x=-17, y=floor+2, z=0) → draw text "Floor 1 · Engineering" etc. And name of building sign "PI OFFICE".
+
+Sound: skip.
+
+Now face budget: desks ~ 30 pods × (top + 4 legs? use solid base box) → use boxes: desk (1 box=6 faces), monitor (box), chair (2 boxes). 24 workers × 2-3 boxes each = ~72 boxes = 432 faces. Furniture ~ 60 boxes = 360. Building shell: walls per floor: use big boxes per floor: slab (6), glass quads (4 sides × mullions as lines — mullions as quads: front glass 32 wide × 21 high: mullion every 2m vertical: 17 verticals × 2 quads each? too many. Instead draw mullions as thin boxes: vertical mullions per floor per side: front/back 17 each × 5 floors = 170 boxes = 1020 faces… heavy but OK. Or skip mullions on sides, keep on front/back. Total probably 3-4k faces. Canvas 2D fill at 60fps with 4k polygons — probably OK (few ms). Let me cap: mullions only on front (z=9) and east/west? Keep front/back with mullions every 4m: 9 verticals per side per floor × 5 = 90 boxes + horizontal bands already from slabs.
+
+Trees: trunk box + 2-3 leaf boxes per tree; 12 trees = ~60 boxes. OK.
+
+Total ~5k faces per frame. Sort 5k per frame = OK. Culling reduces drawing.
+
+Shadow blobs: dark semi-transparent quads on ground under building, trees, people: draw as part of faces with alpha, y=0.02. Painter sort handles. Under building a big shadow quad offset in sun direction… sun moves with time; keep mostly static soft shadow.
+
+Let me write code. One big write. Be careful with syntax. Then verify with node --check? HTML isn't JS; extract script and node --check. Let's do that.
+
+Also expose window.__sim for verification (worker states, elevator floors, sim minute).
+
+Now let me write the complete file. Write carefully section by section in one write call.
+
+Key data:
+
+```
+const FLOORS = 5, FH = 4.2, SLAB=0.3;
+building: X0=-16, X1=16, Z0=-9, Z1=9.
+core: X 11..16 region; shafts: sx centers 13 (x 11.6..14.4), shafts separated in z: shaftA zc=-1.9 (z -3.4..-0.4), shaftB zc=+1.9 (z 0.4..3.4). doors at x=11.6 plane.
+```
+
+Wait, shaft width in x is 2.8 (11.6..14.4), cabin 2.2. Doors on -x face: opening at x=11.6 for each shaft z∈[zc-0.9, zc+0.9].
+
+Office area x∈[-16, 11]. Corridor z∈[5.5,8.5]. Vertical link x∈[10,11.6] from z=5.5 to z=-3.4..? elevator lobby point at (10.8, ±1.9).
+
+Elevator lobby point for shaft s: (10.9, zc). Path from corridor: (10.9, 6.5) etc.
+
+Desks per office floor: grid positions: rows z ∈ {-7,-4.5,-2} maybe; x from -13 to 8 step 3.4? Let me compute pods: 2 desks back-to-back. Define desk pod positions: px in [-13,-9.5,-6,-2.5,1,4.5,8]? That's 7 pods × 2 seats = 14 per floor; 4 office floors = 56 seats — too many workers. About 6 workers per floor → 24 total. Use subset of pods; mark some desks empty (chairs only?). OK: place pods at fixed positions, assign workers to first N pods.
+
+Meeting room per floor: x∈[-15.5,-9], z∈[-8.5,-4] glass walls + table. But desks at x=-13 collide. Move desk grid to x∈[-8, 9]: px in [-7,-3.5,0,3.5,7] (5 pods per floor = 10 seats per floor, 40 seats). Workers ~24. Good; meeting room occupies x -15.5..-9.
+
+Kitchen on floor 2: x∈[6,10], z∈[-8,-5]: counter, coffee machine, round table.
+
+Floor 0 lobby: reception desk at (0, 6?) near entrance; sofas; plants; security desk near elevator lobby.
+
+Entrance at x∈[-1.5,1.5], z=9: doorway (glass gap), canopy outside z 9..12, walkway z 9..16, road z∈[18,24] running in x direction, sidewalk z∈[16,18] and far side, parking lot on left x∈[-40,-20] z∈[0,10] with cars, cafe patio on right x∈[20,30], z∈[8,14] with tables/parasols, trees scattered, streetlamps along road, hedge? grass ground plane 200x200.
+
+Outdoor path for lunch: from entrance (0,9) → (0,14) → to cafe (24,11). Walk around cafe area.
+
+Cars: static parked boxes with wheels? Simple 2-box car (body + cabin), random colors. Maybe one car driving along road loops (animate x). Nice touch: 2-3 cars moving along road, loop. Cheap.
+
+Clouds: 3D billboard? Screen-space ellipse overlay drawn with alpha after scene, position from projected 3D cloud anchor. Clouds drift with time.
+
+Stars: precompute 150 points on dome; project? Simplest: fixed screen positions? Better: world positions on large sphere, project each frame, draw when night. OK, few dozen points.
+
+Sun: screen-space circle at projected sun direction point far away. Moon at night.
+
+Now shading colors with day-night multiplier: global light level L(t) 0..1. Multiply ambient: shade() uses ambient 0.45+…; scale ambient by daylight, plus warm tint at dawn/dusk. Keep manageable: compute ambient and light color once per frame; shade uses it. Window glow: emissive faces skip shading (glow flag), color = warm yellow * nightFactor when interior lights on.
+
+Time model: simMin starts at 7*60 (7:00). Speed options: 0, 60, 300, 1800 (30 min/sec). Default 300 (5 min/sec → workday in ~3 min real… 7:00→19:00 = 720 min → 144 sec at 300. Good default). Also wrap day at 24:00 → next day, reset workers to outdoor arrival? Simpler: clamp at 23:59? Loop: when simMin exceeds 1440 wrap to 0 and reset worker schedule (new day). Handle: on wrap, reset all workers to home (outdoor arrival state with new schedule). OK.
+
+Daylight factor: sunrise 6:00, sunset 19:30. daylight = smoothstep between. Night when <0.15: stars, streetlamps, some windows lit.
+
+Worker schedule generation:
+- arrival: 7:30 + rand*90 min
+- departure: 17:00 + rand*90
+- lunch: 11:45 + rand*30 to +60 min
+- meeting: some workers: 10:30 or 15:00 for 45 min on floor's meeting room.
+- break: random short wander to kitchen (floors with kitchen) or coffee near lobby.
+
+Update logic per worker (called with sim minutes; movement uses real dt × timeScale for smooth animation; positions interpolate along path at walk speed in sim seconds — at high speed workers teleport-jitter; acceptable, movement computed in sim time so at 1800× they cross floor instantly — looks like teleporting. That's realistic for time-lapse. Fine.)
+
+Movement: each frame, advance along path by dist = walkSpeed * simDt. simDt = realDt * speed. Walking speed 1.3 m/s.
+
+Elevator timing also in sim time (doors 4 sim seconds, move speed 1.6 m/s → floor to floor about 2.6 sec sim).
+
+State machine (per worker):
+- 'arrive_walk': outdoor path from parking/sidewalk to entrance; on arrival → indoor: if office floor >0 go to elevator lobby, call elevator; state 'elevator_wait'.
+- 'elevator_wait': standing in lobby; call shaft (once); when cabin arrives with doors open and space → board: state 'riding'.
+- 'riding': position = cabin; when cabin stops at target floor with doors open → exit: state 'walk' path to desk; state 'work'.
+- 'work': at desk; schedule triggers lunch/meeting/departure → transition.
+- 'meet': walk to meeting room, stand/sit, leave when meeting ends.
+- 'lunch': walk outside → cafe; linger; return → elevator up → desk.
+- 'depart': walk to elevator → go to floor 0 → exit → walk to parking; state 'home' until next day.
+
+Floor 0 workers (reception/security): no elevator needed except going to meeting/lunch.
+
+Elevator call semantics: global call set per shaft: upCalls (floors below current want to go up?) simplify: each shaft has a request set R (floors). Workers waiting at floor f wanting floor g: add f and g to nearest shaft's requests… Standard simple: keep array of pending requests (floor numbers, including current cabin floor). Dispatch: while cabin not moving and requests non-empty: move to lowest/highest pending… keep FCFS-ish: process nearest request first. Workers board when cabin at their floor with doors open; they carry destination; when doors close cabin adds destination to requests.
+
+Cabin state: pos (float floors), state: 'idle'|'moving'|'opening'|'open'|'closing', timer. Logic per sim update:
+- if idle and requests: pick nearest request floor ≠ pos; state moving; move pos toward it at 0.55 floors/sec sim? FH=4.2 → 1.6m/s… 1 floor per 2.6 sec.
+- on arrival: state opening (doorsT 0→1 over 1.2 sec sim), hold open 3 sec sim (board/exit), closing 1 sec, then idle.
+- Doors open only if stopped at floor (pos rounded to integer).
+
+Cabin capacity 8.
+
+Worker boarding: when doors open at floor f and worker waiting wants floor g: if inside<cap → board.
+
+Also workers calling elevator: at lobby when needs ride: call = add current floor to requests (both shafts? nearest shaft). Add to both? Add to shaft with fewer pending.
+
+Elevator visual: doors on x=11.6 plane per shaft: two panels sliding in z direction, each 0.9 wide… cabin door width 1.8: panels each slide 0.9. Draw panels as boxes at x=11.65 offset. When open, panels retract.
+
+Also floor indicator: small glowing quad above door showing current floor number? Use text overlay: project point above door, draw text of floor number when doors closed… text overlays always face screen; OK.
+
+Rendering order artifacts: glass front translucent + interior faces: painter sort by centroid depth mostly works.
+
+OK, more "beautiful and realistic": add subtle vertical gradient on glass via per-floor color variation? Add reflection streaks: bright quads on glass at angle, alpha 0.08. Also ground: grass with color noise patches (grid of 4x4 quads with jitter — 50x50=2500 faces too many; use sparse tufts: 200 random grass patches as small quads? maybe skip; use two-tone big quads: grass base + lighter patches randomly placed, about 80).
+
+Road: dark asphalt quads + dashed lane markings (small white quads) + sidewalk lighter + crosswalk at entrance.
+
+Let me write. Aim for clean code. Also error handling: wrap frame in try/catch? No — errors should surface; but requirement is zero console errors; test carefully.
+
+Text overlays: after scene rendering, project label anchors and fillText with background pill. Labels: building sign, floor labels (L0 lobby..), elevator call indicator? Keep: floor labels on left edge, building sign above entrance.
+
+HUD DOM: build roster with divs; update every ~0.5 sec to avoid layout thrash.
+
+Camera follow: cam.tx/ty/tz lerp to target each frame; user drag changes yaw/pitch; wheel zoom; follow disables when user drags? Keep follow until press 0 or click "free camera".
+
+Now let me write the file. It's long; be meticulous.
+
+Names/colors: worker shirt palette.
+
+Define layout constants:
+
+```
+const FL=5, FH=4.2, SLAB=0.32;
+const BX0=-16, BX1=16, BZ0=-9, BZ1=9;
+officeX0=-16, officeX1=11; // office area
+coreX0=11, coreX1=16;
+shafts: [{zc:-1.9},{zc:1.9}] each: x∈[11.7,14.3] (width 2.6), z∈[zc-1.5, zc+1.5]
+doorPlane x=11.7, opening width 1.8, centered zc.
+lobby strip x∈[10.2,11.7]? workers wait at (10.9, zc).
+corridor: z∈[5.5,8.5]… wait glass front at z=9, desks to z≈5. Corridor z∈[5,8.5]? desks rows z=-7.5,-5,-2.5 and meeting at back…
+
+per-floor (office floors 1..4) layout:
+- desk pods at px ∈ [-7,-3.5,0,3.5,7], pz ∈ {-6.5,-3.5,-0.5}? that's 15 pods = 30 seats per floor. too many; use pz rows {-6.5,-3.5} with pods at px {-7,-3.5,0,3.5,7} → 10 pods per floor, 20 seats. 4 floors → 80 seats, 24 workers → sparse but airy. Or rows pz {-6.5,-3.5,-0.5} with px {-6,-2,2,6} → 12 pods per floor. OK.
+
+Pods: bench desk 3.0 x 1.4 (two facing desks), chairs 4, monitors 2.
+- meeting room per floor: x∈[-15.6,-9.5], z∈[-8.6,-4.5]: glass walls, table 3x1.2, 8 chairs.
+- kitchen on floor 2 only: x∈[6.5,10], z∈[-8.5,-5]: counter box, coffee machine, 2 round tables (cylinder-esque box).
+- plants at corners (x=-15, z=8) etc.
+- floor 0 lobby: reception desk curved at (2, 6)? rectangle; sofa boxes; plants; security desk near elevator lobby at (9, -6)?; turnstiles? skip.
+
+Entrance: gap in front glass x∈[-1.6,1.6]; draw glass in segments leaving gap; canopy box outside at y=3.2 z∈[9,12]; walkway quads.
+```
+
+Elevator lobby waiting spot: (10.6, zc ± small offset per worker).
+
+Worker indoor path helper: given current floor and target (desk/mr/kitchen/lobby point), construct path: [ (curX, corridorZ=7), … ] hmm corridor z: desks at z -6.5..-0.5, corridor at z≈+4.5? Let me set corridor center zc_corr = 4.8 (strip z 3.5..6?). Desks up to z=-0.5+0.7=0.2… plenty of space. Set corridor center 4.5. Actually glass front z=9; leave z∈[6,9] as front "view strip" with lounge chairs? Keep simple: corridor z=5.
+
+Path from desk (x,z) to corridor: [(x,5), (targetX,5), (targetX, targetZ)]. Elevator: [(x,5),(10.6,5),(10.6,zc)] then board. Exit: [(10.6,zc) → (10.6,5) → (destX,5) → (destX,destZ)].
+
+Outdoor path: entrance (0, 9.8) → (0, 15) → cafe (22, 12) etc. Parking at (-26, 8). Path: [(-26+rand, 10) → (0? …)] let's do: parking spot (x_p, z_p) → sidewalk point (x_p, 15.5) → (0, 15.5) → (0, 10.2) → entrance. Departure reverse.
+
+Lunch: desk → corridor → entrance → cafe; return reverse (maybe use elevator if office floor >0).
+
+Departure: desk → elevator → lobby → exit → parking → 'home'.
+
+Morning arrival: home → walk → entrance → elevator (if floor >0) → desk → work.
+
+Floor 0 workers: no elevator except meetings on other floors (rare; give floor 0 worker a meeting on floor 0? Meeting rooms exist on floors 1-4 and lobby? give floor 0 worker a meeting on floor 1 → uses elevator. OK, generic code handles.)
+
+Meeting: workers with meeting go to meeting room of floor M (assigned per worker), gather; stand around table; leave after 45 min.
+
+Break: short wander: go to kitchen (floor 2 kitchen) or corridor plants; a few times per day. Keep: 1-2 breaks per day: walk to kitchen if on floor 2, else to coffee table in lobby; linger 5-10 min; return.
+
+To keep code manageable, implement generic "plan" system: each worker has schedule events sorted by time: arrival, meetings[], lunch, breaks[], departure. Update(simMin): determine current desired activity; if activity changes, trigger transition (build path, state). Movement handled separately per frame with sim dt.
+
+States: 'home' (outdoor, at parking), 'outwalk' (outdoor path), 'inwalk' (indoor path), 'useElevator' (waiting/board/ride/exit substates), 'desk', 'meeting', 'lunchOut', 'lunchIn'?, 'break', 'departing'… many overlap with inwalk. Implement worker with fields:
+- mode: string
+- path: array of [x,z], speed
+- floor (indoor floor index, or -1 outdoor)
+- pos {x,z,y}
+- elevator ref when riding.
+
+Transition function: gotoIndoor(targetFloor, targetPoint, modeAfter), gotoElevator(targetFloor), goOutside(targetOutdoorPoint).
+
+Elevator boarding: worker.mode='waitElevator', floor=f, want=g. Elevator update handles boarding: when door open at floor f, pull waiting workers whose want != f and inside<cap: assign to cabin: mode='riding'. On cabin stop at want floor with doors open: exit: indoor path from lobby point to destination: mode='inwalk' with path, modeAfter='desk' etc.
+
+Cabin request logic per shaft: requests = Set of floors. Add floor when: worker waiting (add their floor and destination), cabin passenger destination (add on door close). Dispatch: if cabin state idle: pick request nearest to current pos; move. When arrived at floor with open requests, open doors (hold longer if workers boarding — simple fixed hold 3.5 sec sim, refresh while workers waiting at that floor).
+
+Elevator visual: cabin box at (shaftXc, y=pos*FH+slabTop, zc), size 2.2 x 2.6 x 2.6? Cabin height about 2.6. Doors: two panels each 0.9 wide sliding in z… door opening at x=11.7 plane. Draw panels as thin boxes at x=11.75 offset. When open, panels retract.
+
+Also floor indicator: small glowing quad above door showing current floor number? Use text overlay: project point above door, draw text of floor number when doors closed… text overlays always face screen; OK.
+
+Rendering order artifacts: glass front translucent + interior faces: painter sort by centroid depth mostly works.
+
+OK, more "beautiful and realistic": add subtle vertical gradient on glass via per-floor color variation? Add reflection streaks: bright quads on glass at angle, alpha 0.08. Also ground: grass with color noise patches (grid of 4x4 quads with jitter — 50x50=2500 faces too many; use sparse tufts: 200 random grass patches as small quads? maybe skip; use two-tone big quads: grass base + lighter patches randomly placed, about 80).
+
+Road: dark asphalt quads + dashed lane markings (small white quads) + sidewalk lighter + crosswalk at entrance.
+
+Let me write. Aim for clean code. Also error handling: wrap frame in try/catch? No — errors should surface; but requirement is zero console errors; test carefully.
+
+Text overlays: after scene rendering, project label anchors and fillText with background pill. Labels: building sign, floor labels (L0 lobby..), elevator call indicator? Keep: floor labels on left edge, building sign above entrance.
+
+HUD DOM: build roster with divs; update every ~0.5 sec to avoid layout thrash.
+
+Camera follow: cam.tx/ty/tz lerp to target each frame; user drag changes yaw/pitch; wheel zoom; follow disables when user drags? Keep follow until press 0 or click "free camera".
+
+Now let me write the file. It's long; be meticulous.
+
+Names/colors: worker shirt palette.
+
+Define layout constants:
+
+```
+const FL=5, FH=4.2, SLAB=0.32;
+const BX0=-16, BX1=16, BZ0=-9, BZ1=9;
+officeX0=-16, officeX1=11; // office area
+coreX0=11, coreX1=16;
+shafts: [{zc:-1.9},{zc:1.9}] each: x∈[11.7,14.3] (width 2.6), z∈[zc-1.5, zc+1.5]
+doorPlane x=11.7, opening width 1.8, centered zc.
+lobby strip x∈[10.2,11.7]? workers wait at (10.9, zc).
+corridor: z∈[5.5,8.5]… wait glass front at z=9, desks to z≈5. Corridor z∈[5,8.5]? desks rows z=-7.5,-5,-2.5 and meeting at back…
+```
+
+Per-floor (office floors 1..4) layout:
+- desk pods at px ∈ [-7,-3.5,0,3.5,7], pz ∈ {-6.5,-3.5,-0.5}? that's 15 pods = 30 seats per floor. too many; use pz rows {-6.5,-3.5} with pods at px {-7,-3.5,0,3.5,7} → 10 pods per floor, 20 seats. 4 floors → 80 seats, 24 workers → sparse but airy. Or rows pz {-6.5,-3.5,-0.5} with px {-6,-2,2,6} → 12 pods per floor. OK.
+
+Pods: bench desk 3.0 x 1.4 (two facing desks), chairs 4, monitors 2.
+- meeting room per floor: x∈[-15.6,-9.5], z∈[-8.6,-4.5]: glass walls, table 3x1.2, 8 chairs.
+- kitchen on floor 2 only: x∈[6.5,10], z∈[-8.5,-5]: counter box, coffee machine, 2 round tables (cylinder-esque box).
+- plants at corners (x=-15, z=8) etc.
+- floor 0 lobby: reception desk curved at (2, 6)? rectangle; sofa boxes; plants; security desk near elevator lobby at (9, -6)?; turnstiles? skip.
+
+Entrance: gap in front glass x∈[-1.6,1.6]; draw glass in segments leaving gap; canopy box outside at y=3.2 z∈[9,12]; walkway quads.
+
+Elevator lobby waiting spot: (10.6, zc ± small offset per worker).
+
+Worker indoor path helper: given current floor and target (desk/mr/kitchen/lobby point), construct path: [ (curX, corridorZ=7), … ] hmm corridor z: desks at z -6.5..-0.5, corridor at z≈+4.5? Let me set corridor center zc_corr = 4.8 (strip z 3.5..6?). Desks up to z=-0.5+0.7=0.2… plenty of space. Set corridor center 4.5. Actually glass front z=9; leave z∈[6,9] as front "view strip" with lounge chairs? Keep simple: corridor z=5.
+
+Path from desk (x,z) to corridor: [(x,5), (targetX,5), (targetX, targetZ)]. Elevator: [(x,5),(10.6,5),(10.6,zc)] then board. Exit: [(10.6,zc) → (10.6,5) → (destX,5) → (destX,destZ)].
+
+Outdoor path: entrance (0, 9.8) → (0, 15) → cafe (22, 12) etc. Parking at (-26, 8). Path: [(-26+rand, 10) → (0? …)] let's do: parking spot (x_p, z_p) → sidewalk point (x_p, 15.5) → (0, 15.5) → (0, 10.2) → entrance. Departure reverse.
+
+Lunch: desk → corridor → entrance → cafe; return reverse (maybe use elevator if office floor >0).
+
+Departure: desk → elevator → lobby → exit → parking → 'home'.
+
+Morning arrival: home → walk → entrance → elevator (if floor >0) → desk → work.
+
+Floor 0 workers: no elevator except meetings on other floors (rare; give floor 0 worker a meeting on floor 0? Meeting rooms exist on floors 1-4 and lobby? give floor 0 worker a meeting on floor 1 → uses elevator. OK, generic code handles.)
+
+Meeting: workers with meeting go to meeting room of floor M (assigned per worker), gather; stand around table; leave after 45 min.
+
+Break: short wander: go to kitchen (floor 2 kitchen) or corridor plants; a few times per day. Keep: 1-2 breaks per day: walk to kitchen if on floor 2, else to coffee table in lobby; linger 5-10 min; return.
+
+To keep code manageable, implement generic "plan" system: each worker has schedule events sorted by time: arrival, meetings[], lunch, breaks[], departure. Update(simMin): determine current desired activity; if activity changes, trigger transition (build path, state). Movement handled separately per frame with sim dt.
+
+States: 'home' (outdoor, at parking), 'outwalk' (outdoor path), 'inwalk' (indoor path), 'useElevator' (waiting/board/ride/exit substates), 'desk', 'meeting', 'lunchOut', 'lunchIn'?, 'break', 'departing'… many overlap with inwalk. Implement worker with fields:
+- mode: string
+- path: array of [x,z], speed
+- floor (indoor floor index, or -1 outdoor)
+- pos {x,z,y}
+- elevator ref when riding.
+
+Transition function: gotoIndoor(targetFloor, targetPoint, modeAfter), gotoElevator(targetFloor), goOutside(targetOutdoorPoint).
+
+Elevator boarding: worker.mode='waitElevator', floor=f, want=g. Elevator update handles boarding: when door open at floor f, pull waiting workers whose want != f and inside<cap: assign to cabin: mode='riding'. On cabin stop at want floor with doors open: exit: indoor path from lobby point to destination: mode='inwalk' with path, modeAfter='desk' etc.
+
+Cabin request logic per shaft: requests = Set of floors. Add floor when: worker waiting (add their floor and destination), cabin passenger destination (add on door close). Dispatch: if cabin state idle: pick request nearest to current pos; move. When arrived at floor with open requests, open doors (hold longer if workers boarding — simple fixed hold 3.5 sec sim, refresh while workers waiting at that floor).
+
+Elevator visual: cabin box at (shaftXc, y=pos*FH+slabTop, zc), size 2.2 x 2.6 x 2.6? Cabin height about 2.6. Doors: two panels each 0.9 wide sliding in z… door opening at x=11.7 plane. Draw panels as thin boxes at x=11.75 offset. When open, panels retract.
+
+Also floor indicator: small glowing quad above door showing current floor number? Use text overlay: project point above door, draw text of floor number when doors closed… text overlays always face screen; OK.
+
+Rendering order artifacts: glass front translucent + interior faces: painter sort by centroid depth mostly works.
+
+OK, more "beautiful and realistic": add subtle vertical gradient on glass via per-floor color variation? Add reflection streaks: bright quads on glass at angle, alpha 0.08. Also ground: grass with color noise patches (grid of 4x4 quads with jitter — 50x50=2500 faces too many; use sparse tufts: 200 random grass patches as small quads? maybe skip; use two-tone big quads: grass base + lighter patches randomly placed, about 80).
+
+Road: dark asphalt quads + dashed lane markings (small white quads) + sidewalk lighter + crosswalk at entrance.
+
+Let me write. Aim for clean code. Also error handling: wrap frame in try/catch? No — errors should surface; but requirement is zero console errors; test carefully.
+
+Text overlays: after scene rendering, project label anchors and fillText with background pill. Labels: building sign, floor labels (L0 lobby..), elevator call indicator? Keep: floor labels on left edge, building sign above entrance.
+
+HUD DOM: build roster with divs; update every ~0.5 sec to avoid layout thrash.
+
+Camera follow: cam.tx/ty/tz lerp to target each frame; user drag changes yaw/pitch; wheel zoom; follow disables when user drags? Keep follow until press 0 or click "free camera".
+
+Now let me write the file. It's long; be meticulous.
+
+One more consideration: `box()` pushes 6 quads; total calls per frame about 700 → 4200 quads + extras. OK.
+
+Let me write.The minimal scene is rendering at 60fps, with zero console errors. Next, I'll expand this into a complete, high-fidelity simulation: a 5-story building, 2 elevators with dispatch logic, roughly 24 workers with daily schedules (arrival, work, lunch out, meetings, breaks, departure), day/night cycle, indoor furniture, and outdoor environment.
+[Tool: write]
+I wrote a draft, but there are several known issues I deliberately/accidentally left in (the placeholder door panel line with faces.pop() — hacky but functional; `window.__sim={sim:Sim=>sim,...}` is weird). Let me extract the script and run node --check to validate the JS syntax, then fix the problems:
+
+1. `box(DOOR_X-0.03,...,panelW*[1,1,1][0]?panelW:panelW,...)` — messy leftover; the subsequent faces.pop() removes the face that was pushed. It works but it's ugly. Also the door panel positions: panel 1 is e.zc-panelW/2-slide-panelW/2+panelW/2 = e.zc - panelW/2 - slide... hmm: box center z = e.zc - panelW/2 - slide? Let me recompute: `e.zc-panelW/2-slide- panelW/2+panelW/2` = e.zc - panelW/2 - slide. Width is panelW... wait, the 6th arg of box() is w, then h, then d: box(cx,cy,cz,w,h,d,...). In the door call: box(DOOR_X-0.03, y+0.12, zcenter, 0.06, CAB.h-0.12, panelW, ...) — w=0.06 (x thickness), h=CAB.h-0.12, d=panelW. OK. Panel 1 center z = e.zc - panelW/2 - slide... no wait: `e.zc-panelW/2-slide- panelW/2+panelW/2` = e.zc - panelW/2 - slide. Hmm, when closed (slide=0) the panel center is e.zc-panelW/2, covering z from e.zc-panelW to e.zc. Panel 2 center is e.zc+panelW/2+slide, covering e.zc..e.zc+panelW. So when closed, the door spans e.zc±panelW = width 1.84. Opening width is about 1.8, so that's fine. When opened, they slide outward by `slide` max 0.92 → panels retract to the sides. OK, acceptable. Let me clean up the placeholder line.
+
+2. Worker desk assignment: `this.deskIdx=(i*5+Math.floor(i/4))%12` but deskPodPositions returns 12 pods (4 xs × 3 zs). OK.
+
+3. Worker's `zc0()` method is weird and unused outside of the exit path in boardAndExit (uses w.zc0()) — zc0v is undefined → returns null → pos[2]=null → NaN! In Elevator.boardAndExit: `w.pos=[LOBBY_X-0.2, f*FH+SLAB, w.zc0()]`. Worker.zc0(): `return this.zcWait!=null?this.zcWait:this.zc0v;` — zcWait is set when goElevator is called, so it's fine for elevator users. But workers who rode the elevator with a want... all riders went through goElevator/goElevatorToFloor/goLunch/depart, all of which set zcWait. OK, but safer to set a default. Also the exitPath uses `w.deskPos(f)` and returns [x, y, z] — in exitPath it does `const dest=w.deskPos(f); return [[LOBBY_X-1.2, ...],[dest.x...]]` — dest is an array, so dest.x is undefined → NaN! Bug. Fix exitPath to use dest[0], dest[2].
+
+Also exitPath: when f===0, the worker's desk is the lobby; path [[LOBBY_X-1.2, 6],[dest...]]. The path format is [x,z] pairs. The first point is [LOBBY_X-1.2, f===0?6:CORR_Z]. Then [dest[0], CORR_Z], then [dest[0], dest[2]]. For floor 0 workers, CORR_Z=5 then desk z 6.8 is fine.
+
+But there's a subtle point: a departing worker exits on floor 0, then after='resume' → reachedEnd handles _departing → walkOut. Good. Lunch return: _lunchCafe is set → handled in the resume branch. Transit to meeting: _transitTo. But goElevatorToFloor sets this.mode='waitElev', want=fl, but doesn't set _transitTo before mode='elevatorTransit'... actually it sets _cb (unused), _transitTo=fl, then overwrites mode to 'waitElev'. In the resume branch of reachedEnd: checks _departing first, then _lunchCafe, then _transitTo. Departing worker: goDepart sets _departing=true. But wait — goDepart sets mode='waitElev' and want=0. Boarding requires w.want!==f — for a worker on floor 3 wanting 0: fine. But a floor 0 worker... goDepart handles floor 0 directly with walkOut. Also a worker going up to the meeting floor: goElevatorToFloor sets _transitTo. But goElevator (morning arrival) doesn't set _transitTo → resume → mode='desk'. Good.
+
+Problem: `this.pos=[LOBBY_X,this.floor*FH+SLAB,this.pos[2]];this.pos[2]=this.zcWait;` inside goElevatorToFloor is redundant but fine.
+
+Problem: goMeet when m.fl!==this.floor calls goElevatorToFloor — but goMeet is only called from think() when min is within the meeting window and m.fl===this.floor... wait: think() checks `m.fl===this.floor` — meaning the worker only reacts to a meeting if they're already on that floor?! That's wrong: the worker needs to go to meeting floor m.fl. Fix: check only the time window and trigger the transition; goMeet handles cross-floor movement. But think() runs every frame; guard with the meetingFloor/meetingT flags. Change condition to `min>=m.t-6&&min<m.t+m.dur`. But note: if the worker isn't on the correct floor when the meeting ends... goMeet → elevator → meeting. During the meeting, mode='meeting', think() isn't called for the desk... think is called on all workers every frame regardless of mode! think() checks `if(this.mode==='desk')` for meetings — so a 'meeting' mode worker doesn't re-trigger. But a 'walk' worker (moving to a meeting) — think doesn't touch walk. OK.
+
+Also the meeting-end transition: after the meeting ends, the worker should return to their desk. Currently mode='meeting' persists until... nothing moves them! Need: in think(), if mode==='meeting' and min > meetingEnd → go back to desk. Let me add: track w.meetingEnd; in think: if mode==='meeting' && min>=w.meetingEnd → walk back to desk (via elevator if floors differ). Similarly mode='break' has breakHold — need a timer to return to desk. And 'cafe' mode: cafeHold timer → return. Let me implement these in think() with a generic "returnToDesk" path. Modes 'meeting', 'break', 'cafe' need timers that count sim minutes. Add to think:
+
+```
+if(this.mode==='meeting'&&min>=this.meetingEnd){this.leaveMeeting();}
+if(this.mode==='break'&&min>=this.breakUntil){this.returnDesk('walk');}
+if(this.mode==='cafe'&&min>=this.cafeUntil){this.leaveCafe();}
+```
+
+leaveMeeting: if meeting floor !== homeFloor... walk to elevator, descend, go to desk. Simplify: set path via corridor to LOBBY_X, then if floor!==homeFloor use elevator (goElevatorToFloor(homeFloor) with _transitTo=homeFloor, then resume→desk). Actually goElevatorToFloor sets _transitTo and resume→mode='desk' at floor... but resume sets mode='desk' without fixing pos to desk — desk mode just idles at the current position. Worker stays standing in the lobby forever in 'desk' mode! Need the resume → walk-to-desk path. Let me restructure: define worker.goToDesk(fromFloor): if floor===homeFloor and mode is walking... simplest: after exiting the elevator, always walk from the elevator lobby to the desk: in reachedEnd's resume branch: set mode='walk', floor=f, path=[lobby→corridor→desk], after='atDesk'. And 'atDesk' sets mode='desk'.
+
+Let me rewrite the worker mode handling more carefully. This draft has accumulated complexity; better to cleanly refactor the tricky parts with edits. Actually, given the number of issues, it may be cleaner to rewrite the Worker class + elevator exit logic as one coherent block. Let me enumerate all bugs to fix:
+
+A. Elevator.exitPath uses dest.x/dest.z on an array → fix to dest[0], dest[2]. Also for floor 0: the path should go to the lobby reception position.
+
+B. boardAndExit: `w.pos=[LOBBY_X-0.2, f*FH+SLAB, w.zc0()]` → zc0() may return undefined for zc0v; set a default for w.zcWait. Also should set w.floor=f.
+
+C. Worker desk mode doesn't move them to the desk. Add an 'atDesk' after → mode='desk' but pos needs to be at the desk. The path already ends at the desk position (indoorPathTo ends at the target). For resume after the elevator: add walk-to-desk.
+
+D. think(): meeting condition should not require m.fl===this.floor. And meetings on other floors need an elevator. goMeet handles it.
+
+E. Meeting end / break end / cafe end need timers and transitions back to desk.
+
+F. Morning arrival: after walking to entrance, goElevator(homeFloor); boarding sets riding; exit → resume → walk to desk → desk. Also floor 0 workers: after='enter' → walk to reception → desk. OK.
+
+G. Departure: goDepart → elevator to 0 → resume (_departing) → walkOut → home. Good. But note: think() checks departure only when mode==='desk'; workers in 'meeting'/'break'/'cafe' at departure time should also leave. Add: in think, handle departure for those modes too (convert to departure). Simplify: think(): if min>=departure && mode is desk/meeting/break/cafe → goDepart (if not already departed). Also lunch check shouldn't fire during meeting... well, acceptable: prioritize meeting, skip lunch if in a meeting.
+
+H. `window.__sim={sim:Sim=>sim,...}` weird; clean up.
+
+I. Elevator.boardAndExit is called from update() with no args but the signature is (dt) — internally it uses this.floorAt etc. Fine. But I wrapped it with _boardAndExit and made an empty loop — harmless; clean up.
+
+J. Car motion in drawEnvironment uses simSpeedRef.dt (sim minutes) — cars move at v*minutes... c.v=9 with dt in sim minutes → 9*simmin per frame... at speed 300 (5 min/sec), dt≈0.083 min/frame → movement 0.75 units/frame ≈ 45/sec — too fast, but visually fine? At 60fps with v=9: 9*0.083*60 = 45 u/s. Cars cross the screen in 4 seconds. A bit fast but OK; scale down: use c.v*simSpeedRef.dt*8.
+
+K. drawWorkerFigure: shadow only when y0<0.5 — fine. Sitting pose: legs are shorter but body is at y+legH... OK.
+
+L. Occupancy calc uses w.pos[1] — riding workers are excluded. OK.
+
+M. `box(DOOR_X-0.03,...)` placeholder + faces.pop() — clean up to a proper 2-panel door.
+
+N. labels array is reset each frame in frame() (faces.length=0; labels.length=0) — but drawBuilding pushes labels during the render phase... order: faces.length=0; labels.length=0; drawSky; drawEnvironment; drawBuilding (pushes labels); drawWorkerFigure (may push? no); renderScene uses labels. OK.
+
+O. roundRect availability — guarded.
+
+P. In think(), the break check requires floor===2 and mode==='desk'. breakHold is unused. Replace with a minute-based timer.
+
+Q. goLunch for floor>0: sets mode='waitElev', want=0, adds request. After exit, resume → _lunchCafe → outwalk to cafe → after='cafe' → reachedEnd sets mode='cafe', cafeHold=lunchDur (minutes) — but the timer needs sim minutes; save cafeUntil=sim.min+lunchDur globally. Use the global sim.min at trigger time.
+
+R. Worker initial state 'home' — they "arrive later", and the roster shows '🏠 arrived later' which is odd; label it '😴 not arrived yet'.
+
+S. Morning: worker at home until arrival; then outwalk from parkSpot. Path start [ps[0],ps[1]] equals current position, fine.
+
+T. When a worker boards the elevator: boardAndExit removes them from the workers array? No — `this.inside.splice(this.inside.indexOf(w),1)` — bug! It's splicing from inside (which doesn't contain w yet) — indexOf returns -1, splice(-1,1) removes the last element of inside! Bug. Should push w into inside. Fix: `this.inside.push(w)`.
+
+U. Passenger exit: splice(i,1) is correct.
+
+V. Elevator dispatch: requests contains floors; workers waiting at floor f add f and target. Cabin idle → move to nearest request. Arrive → opening → open (hold, boarding happens in boardAndExit when door>0.6) → closing. But boardAndExit is called every update; boarding happens when the door is open. When a worker boards, addRequest(w.want) — good. But the request for floor f is deleted only when the cabin leaves idle with no one inside... in 'closing'→idle: `if(!this.inside.length)this.requests.delete(f)`. Workers waiting at other floors keep their requests. OK.
+
+Potential deadlock: a worker wants floor g, boards, and the cabin is at g... fine.
+
+W. goElevator adds requests to both elevators for floor and target — both cabins come; one boards, the other arrives, opens doors, nobody boards (worker already rode), closes. Fine, realistic enough.
+
+X. Worker.update in mode 'waitElev': doesn't move — but pos was set at the call site. OK. But waiting workers at floor f: what if they need to go to a different floor than the cabin's... handled.
+
+Y. think() runs every frame for all workers — schedule checks are lightweight.
+
+Z. In goMeet, when m.fl!==this.floor: calls goElevatorToFloor(m.fl, cb) — cb is saved as _cb but never used; goElevatorToFloor itself sets _transitTo and handles the resume branch. Clean up: remove the cb parameter usage.
+
+Also goMeet for a worker currently on the meeting floor sets after='meeting' — reachedEnd 'meeting' sets mode='meeting'. Good.
+
+AA. Meeting end: add handling in think(): mode==='meeting' && min>=meetingEnd → go back to desk. Set w.meetingEnd=m.t+m.dur in goMeet.
+
+BB. Break: goKitchen → after='kitchen' → reachedEnd sets mode='break', breakHold=6 — replace with breakUntil=sim.min+6. think: mode==='break'&&min>=breakUntil → walk back to desk. Walking back: indoorPathTo(desk) then mode='desk'. Use a generic returnToDesk(): path from current position via corridor to desk; after='atDesk'; reachedEnd 'atDesk'→mode='desk'. But the desk target depends on floor = homeFloor... worker may be on floor 2 (kitchen). returnToDesk uses this.floor as current floor; target is deskPos(this.floor) — but the worker's desk is on homeFloor. If they're on floor 2 and homeFloor is 3, they need the elevator. Simplify: returnToDesk(): if this.floor===this.homeFloor → walk path to desk, after='atDesk'; else → goElevatorToFloor(homeFloor) with _transitTo... resume→walk to desk. Let me make the resume branch always walk to desk: resume → floor known → build path from lobby to deskPos(floor) → after='atDesk' → mode='desk'. This covers morning arrival, meeting transit, departure? No — departure needs walkOut, not desk. The resume branch first checks the _departing flag, then _lunchCafe, then default = walk to desk. Good: goElevatorToFloor doesn't need _transitTo anymore for the desk case... but goMeet's cross-floor case uses goElevatorToFloor → resume → walk to desk?? No — the meeting target is the meeting room, not the desk. Keep _transitTo for that: resume: if _transitTo != null → walk to meeting room, after='meeting'. Order: _departing first, then _lunchCafe, then _transitTo, then default walk-to-desk. But goMeet's cross-floor case: goElevatorToFloor(m.fl) sets _transitTo=m.fl — then in the resume branch, walk to the meeting room on floor m.fl. Good. And after the meeting ends → returnToDesk → if floor!==homeFloor → goElevatorToFloor(homeFloor) with no _transitTo → resume → walk to desk.
+
+CC. goElevator (used on arrival): no flag → resume → walk to desk.
+
+DD. Worker pos y: pos=[x, y, z] with y = floor*FH+SLAB. indoorPathTo uses pos[0], pos[2]. Elevator exit sets pos correctly. walkOut/outdoor: pos y should be 0 — but the path preserves cur[1] (y). Outdoor paths set y from the initial pos... in 'outwalk' mode, pos[1] remains whatever it was (e.g., SLAB). drawWorkerFigure uses y0=pos[1] for the base — SLAB=0.32 vs ground 0 — trivial. Set y=0 for outdoor modes: walkOut sets outdoorPos; update()'s walking preserves cur[1]. Set this.pos[1]=0 when entering outwalk/home. Minor; do it in walkOut and resetToHome.
+
+EE. think() departure check currently only mode==='desk'. Extend: `if(min>=this.departure && ['desk','meeting','break','cafe'].includes(this.mode)) this.goDepart();` but avoid double-triggering when mode is already 'depart'/'waitElev' etc. Add a departedFlag: set this.leavingToday=true in goDepart; reset in resetToHome. Also once they've left (mode 'home'), don't re-trigger. In think's 'home' branch, arrival triggers outwalk. Fine.
+
+Also workers in 'waitElev'/'riding' at departure time: fine, they complete the trip and walkOut via resume.
+
+FF. Lunch during departure... skip.
+
+GG. `w.zc0()` method — remove; use zcWait directly.
+
+HH. drawBuilding: elevator door placeholder line — clean up.
+
+II. drawEnvironment grass patches skip the road band; fine.
+
+JJ. Stars: project([s.x*4,...]) — coordinates *4 → very far, fog? Stars are drawn in screen space in drawSky before the scene; project works if in front of the camera. Fine.
+
+KK. Clouds drift with performance.now — independent of sim speed, fine.
+
+LL. One more: Worker.think's meeting loop — after fix D, condition: `if(min>=m.t-4&&min<m.t+m.dur)` → goMeet guarded by meetingT flag. But goMeet is called repeatedly? Guard sets this.meetingFloor/meetingT before the call... in think, set the flag then call goMeet. But goMeet→goElevatorToFloor→... mode changes to waitElev; next frame think sees mode!=='desk' → no re-trigger. But what if the worker is already on floor m.fl? goMeet sets a walk path. OK.
+
+After the meeting ends (mode 'meeting'), think needs to handle the end: add `if(this.mode==='meeting'&&min>=this.meetingEnd)this.returnToDesk();`.
+
+MM. returnToDesk():
+```
+returnToDesk(){
+  if(this.floor===this.homeFloor){
+    const d=this.deskPos(this.homeFloor);
+    this.mode='walk';this.setPath(this.indoorPathTo([d[0],d[2]]));this.after='atDesk';
+  } else this.goElevatorToFloor(this.homeFloor);
+}
+```
+But indoorPathTo uses this.pos — the worker is in the meeting room (x≈MEET.x): path [[x,CORR_Z],[dx,CORR_Z],[dx,dz]] — fine (crosses the glass partition? visually passes through the glass wall of the meeting room — acceptable... meeting room glass is translucent; OK).
+
+But goElevatorToFloor positions the worker at LOBBY_X on the current floor — teleports from the meeting room to the lobby. Ugly. Better: walk to the elevator lobby first, then wait. For simplicity, tolerate the teleport? At high speed it's invisible; at 1m/s it's jarring. Improvement: goElevatorToFloor sets mode='walk' with a path to the lobby, then waitElev. Add an intermediate: mode='toElev': walk path [current→corridor→lobby], on arrival → waitElev + request. Implement 'toElev' mode: reachedEnd after='toElev' → call this.beginWaitElev(). beginWaitElev(): mode='waitElev'; pos=[LOBBY_X, floor*FH+SLAB, zcWait]; add request.
+
+goElevator is used on arrival (worker is at entrance, floor=homeFloor... wait, arrival: worker enters at floor 0, needs to go up to homeFloor: goElevator(homeFloor) — but they're on floor 0! Bug: goElevator sets want=targetFloor, but the worker's current floor is 0 (just entered). Boarding: worker at floor 0 wants homeFloor>0 → boards when cabin is at 0. want!==f (0). OK, works: want=homeFloor, boards at floor 0. But goElevator sets this.floor=this.floor (no change=0). Good. Then exit at homeFloor → resume → walk to desk.
+
+But goElevator also teleports pos to the lobby — the arrival worker is at the entrance (0, ~8). Teleport to (10.7, zc). Jarring but minor; better to walk: path from entrance to lobby, then wait. Use the 'toElev' walk: path [[ENT.x-? ...]] entrance (0, 8.4?) → corridor (0,5)→(LOBBY_X,5)→(LOBBY_X,zc). Set mode='walk', after='toElev', pos=[ENT.x,0,ENT.z-1.2]... let me unify: method walkToElevator(): mode='walk'; floor stays; path=[cur→corridor→lobby]; after='toElev'; reachedEnd 'toElev'→beginWaitElev(). beginWaitElev adds requests for the current floor and want. Set want before walking.
+
+So goElevator(target) → set want, zcWait, walkToElevator(). goDepart → want=0, walkToElevator (if floor>0), else walkOut. goLunch (floor>0) → want=0 walkToElevator with _lunchCafe set. goMeet cross-floor → want=m.fl walkToElevator with _transitTo... hmm, the resume branch handles _transitTo — but now the elevator exit resume fires when the worker exits at the want floor. Let me keep the flags: _departing (want=0, then walkOut), _lunchCafe, _transitTo (meeting), default desk.
+
+boardAndExit exit handler sets w.after='resume', then w.setPath(exitPath) — exitPath goes from the lobby to the desk. But for _transitTo (meeting) and default (desk), the exit path target differs. Simplify: Elevator's exit handler: set mode='walk', floor=f, pos to lobby, after='resume'; then reachedEnd('resume') decides: builds the correct path (to desk / to meeting / walkOut / to cafe) and sets the final after. So the elevator shouldn't set the path; let resume do it. Change boardAndExit: w.pos=[LOBBY_X-0.4, f*FH+SLAB, zcWait]; w.path=null; w.after='resume'; w.mode='walk'.
+
+reachedEnd 'resume':
+```
+this.after=null;
+if(this._departing){this._departing=false;this.walkOut();return;}
+if(this._lunchCafe){...cafe...}
+if(this._transitTo!=null){const f2=this._transitTo;this._transitTo=null;this.floor=f2;this.walkTo([MEET.x,MEET.z],'meeting');return;}
+this.floor=this.floor; // exit floor == want == destination
+const d=this.deskPos(this.floor);
+this.walkTo([d[0],d[2]],'atDesk');
+```
+walkTo(target, afterMode): mode='walk'; path from lobby: [[LOBBY_X-0.6,CORR_Z],[target[0],CORR_Z],[target[0],target[1]]]; after=afterMode... but 'atDesk'→reachedEnd sets mode='desk'; 'meeting'→mode='meeting'.
+
+Wait — exit floor f should equal want (boarding only when w.want===f). Yes.
+
+But note: a worker exits at floor f where f!==want? Only boards when want===f, so no.
+
+Also 'toElev' reachedEnd → beginWaitElev(): mode='waitElev'; pos=[LOBBY_X, floor*FH+SLAB, zcWait]; add requests for floor and want to both elevators. Then the cabin boards.
+
+Morning arrival: outwalk after='enter' → reachedEnd 'enter': if homeFloor>0: want=homeFloor; zcWait=...; walkToElevator() (from entrance position, floor=0). Else walk to reception: mode='walk', floor=0, path to desk, after='atDesk'.
+
+Departure from meeting/break/cafe mode: extend think's departure check. Also 'toElev'/'waitElev'/'riding'/'resume'... those complete quickly.
+
+Also break: goKitchen triggers only when floor===2 && mode==='desk'. kitchen is on floor 2. Worker on floor 2 → walk to kitchen → mode 'break' with breakUntil=sim.min+6+rand. think: mode 'break' && min>=breakUntil → returnToDesk (floor 2 === homeFloor → walk to desk). Good.
+
+Cafe: mode 'cafe', cafeUntil=sim.min+lunchDur → leaveCafe: path from cafe outdoor → entrance → indoor: if homeFloor===0 walk to reception, else walkToElevator with want=homeFloor... after entering the building, the worker is indoor at floor 0; needs to go up. leaveCafe(): mode='outwalk'; path [[cafe],[cafe[0],15.4],[ENT.x,15.4],[ENT.x,ENT.z+0.8],[ENT.x,ENT.z-1.2]]; after='enteredGround'; reachedEnd 'enteredGround': floor=0; pos=[ENT.x,0,ENT.z-1.2]; if homeFloor>0 {want=homeFloor; walkToElevator();} else {walk to desk}.
+
+OK. Also "lunch" for floor>0 workers: goLunch sets want=0 and walks to elevator on the current floor; _lunchCafe set; resume handles it.
+
+Now occupancy/HUD is fine.
+
+One more: think()'s meeting trigger calls goMeet, which for the cross-floor case calls goElevatorToFloor → refactor to walkToElevator with _transitTo=m.fl, want=m.fl, zcWait. Same-floor case: walk directly to the meeting room.
+
+Also need to reset flags (meetingFloor etc.) in buildSchedule/resetToHome.
+
+Also the initial 'home' state shows "arrived later" — change the label to '😴 off-site'.
+
+Also delete unused Worker.zc0, the weird __sim line, the _boardAndExit wrapper, the _updateW line, and the origExit line. Clean up.
+
+Car speed: use c.v*simSpeedRef.dt*8.
+
+Also double-check that drawBuilding's door cleanup replaces the placeholder line with clean code.
+
+Also `box(DOOR_X-0.08,y+CAB.h+0.1,e.zc,0.1,0.25,2.1,...)` call light is fine.
+
+Also potential NaN: Worker.deskPos returns [x, y, z]; exitPath is gone (elevator no longer sets the path). Good.
+
+Also indoorPathTo: first point [from[0], CORR_Z] — if the worker is already at the corridor z, fine.
+
+Edge case: worker in mode 'walk' with path null (e.g., after resume builds a path) is fine.
+
+Elevator boardAndExit also needs to handle workers in 'waitElev' whose want===f? They board (want!==f is required — they want a different floor; if want===f they shouldn't be waiting). OK.
+
+Also when a cabin closes with a passenger inside, the request for floor f is retained because inside.length>0. When the passenger exits at want, the request is deleted on the next idle... in the closing→idle transition: delete f if nobody is inside. But a waiting worker at f has already added request f — deleting may cancel their call; they'll re-add? No — the request is added once at walkToElevator/beginWaitElev time. If the cabin deletes it while they're waiting, no cabin comes! Fix: in beginWaitElev add the request; also in think, if mode==='waitElev', ensure the request exists every frame (cheap): call elevators... which elevator? Add to both: e.addRequest(floor), e.addRequest(want) — but adding want to both causes both cabins to make extra stops; acceptable (real buildings have multi-cabin dispatch). Simpler: while waiting, ensure the request persists: in the worker update loop for waitElev mode: bothElevators().forEach(e=>{e.addRequest(this.floor); e.addRequest(this.want);})? Adding want to both is wasteful but harmless: the cabin visits want anyway to drop off the passenger. Hmm, but the request for 'want' at floor want is needed when the cabin arrives at want — the passenger exits there. Keep: waiting worker ensures only the request for their floor: e.addRequest(this.floor) on the nearest cabin. And boardAndExit deletes f on idle only if nobody is inside — but a waiting worker keeps re-adding every frame → the cabin comes again. Good, self-healing.
+
+Actually simpler: don't delete requests on idle→... keep the delete but have the worker re-add while waiting. Fine.
+
+Also a passenger's want request: added on boarding. When the cabin arrives at want and the passenger exits, the request remains → the cabin returns to want repeatedly! Fix: delete want from requests when the passenger exits at want... but other workers may want it. In the exit loop: after removing the worker, if no one inside wants f and no one is waiting at f... simply delete the request when the last passenger for that floor exits: check inside for want===f; if none, requests.delete(f). Waiting workers re-add floor requests but not want requests. So delete f on exit if no one inside wants f. Good.
+
+Elevator.update's boardAndExit(dt) is called with dt unused internally — fine.
+
+Also initial elevator position: elev0 at floor 0, elev1 at floor 2.
+
+Now think()'s structure:
+
+```
+think(min){
+  if(this.mode==='home'){ if(min>=this.arrival) startArrival(); return; }
+  if(this.mode==='depart'||this.mode==='toElev'||this.mode==='waitElev'||this.mode==='riding'||this.mode==='outwalk'||this.mode==='walk'||this.mode==='cafe'&&false...
+```
+
+Let me write the final think():
+
+```
+think(min){
+  // departure overrides stationary modes
+  if(min>=this.departure && (this.mode==='desk'||this.mode==='meeting'||this.mode==='break')){this.goDepart();return;}
+  if(this.mode==='meeting'&&min>=this.meetingEnd){this.returnToDesk();return;}
+  if(this.mode==='break'&&min>=this.breakUntil){this.returnToDesk();return;}
+  if(this.mode==='cafe'&&min>=this.cafeUntil){this.leaveCafe();return;}
+  if(this.mode==='home'){if(min>=this.arrival)this.startArrival();return;}
+  if(this.mode==='desk'){
+    for(const m of this.sched){ if(min>=m.t-5&&min<m.t+m.dur&&this.meetingT!==m.t){this.meetingT=m.t;this.meetingEnd=m.t+m.dur;this.goMeet(m);return;} }
+    if(min>=this.lunchStart&&min<this.lunchStart+this.lunchDur){this.goLunch();return;}
+    for(const b of this.breaks){ if(min>=b&&min<b+8&&this.floor===2&&this.breakUsed!==b){this.breakUsed=b;this.goKitchen();return;} }
+  }
+}
+```
+
+Hmm, meeting trigger: the worker must be on floor m.fl... no — goMeet handles cross-floor. But the condition should fire regardless of the current floor. But note: a worker whose meeting is on floor 3, currently on floor 1, mode 'desk': triggers goMeet → elevator → meeting room on floor 3 → after meeting returnToDesk → floor 3 !== homeFloor 1 → elevator down → desk. Realistic.
+
+But think's meeting loop: `this.meetingT!==m.t` guard prevents re-triggering; reset meetingT=0 in buildSchedule.
+
+startArrival():
+```
+startArrival(){
+  this.mode='outwalk';
+  const ps=this.parkSpot;
+  this.setPath([[ps[0],ps[1]],[ps[0],15.5],[rand(-1,1),15.5],[ENT.x,ENT.z+1.6],[ENT.x,ENT.z-1.0]]);
+  this.after='enter';
+}
+```
+But path walking preserves pos[1] (y). Set pos[1]=0 on outdoor. In update()'s walking, y stays cur[1]; initial pos y from resetToHome: set pos=[parkSpot[0],0,parkSpot[1]].
+
+reachedEnd 'enter': floor=0; pos=[ENT.x,0,ENT.z-1.0]... path already ended at (ENT.x, ENT.z-1.0) → pos[2]=that. Then:
+```
+if(this.homeFloor>0){this.want=this.homeFloor;this.zcWait=SHAFTS[this.id%2].zc;this.walkToElevator();}
+else{this.walkTo([this.deskPos(0)[0],6.8],'atDesk');}
+```
+walkToElevator(): mode='walk'; path from current position: [[pos0,CORR_Z],[LOBBY_X,CORR_Z],[LOBBY_X,zcWait]]; after='toElev'.
+
+walkTo(target,afterMode): mode='walk'; path=[[pos[0],CORR_Z],[target[0],CORR_Z],[target[0],target[1]]]; after=afterMode.
+
+reachedEnd 'toElev': beginWait(): mode='waitElev'; pos=[LOBBY_X,this.floor*FH+SLAB,this.zcWait]; both elevators addRequest(floor) and addRequest(want)? Add floor to both, want to the nearer one... simply add to both; self-healing deletion logic: elevator deletes requests on idle only if nobody is inside — but waiting workers keep re-adding? I said the worker re-adds while waiting. Add to update(): if mode==='waitElev': add request for floor to both cabins every frame (cheap). And want is added on boarding. But the cabin needs to come to floor: the floor request suffices; the passenger boards and adds want.
+
+So beginWait adds requests for floor (both). update() waitElev: re-add floor request.
+
+goDepart(): leavingToday=true; if floor>0 {want=0; zcWait=...; walkToElevator(); _departing=true;} else walkOut(). walkOut(): mode='outwalk'; pos=[ENT.x,0,ENT.z+1.2]? Set pos to the entrance outside; path [[ENT.x,ENT.z+1.2],[ENT.x,15.5],[parkSpot[0],15.4],parkSpot]; after='home'; reachedEnd 'home'→mode='home'.
+
+goLunch(): if floor===0: mode='outwalk', _lunchCafe not needed; path to cafe; after='cafe'. Else: _lunchCafe=cafe; want=0; walkToElevator(); resume → _lunchCafe branch: mode='outwalk'; pos=[ENT.x,0,ENT.z+1.2]; path [[ENT.x,ENT.z+1.2],[ENT.x,15.5],[cafe0,15.2],cafe]; after='cafe'.
+
+reachedEnd 'cafe': mode='cafe'; cafeUntil=sim.min+lunchDur... save at trigger time. Use the global sim.min at trigger time.
+
+leaveCafe(): mode='outwalk'; pos=[cafe?]; path from current outdoor position to entrance: [[pos0,pos1],[pos[0],15.4],[ENT.x,15.4],[ENT.x,ENT.z-1.0]]; after='enteredGround'. reachedEnd 'enteredGround': floor=0; pos=[ENT.x,0,ENT.z-1.0]; if homeFloor>0 {want=homeFloor; walkToElevator();} else walkTo(desk,'atDesk').
+
+goMeet(m): if m.fl===this.floor: walkTo([MEET.x+rand, MEET.z],'meeting')... walkTo takes a target; after='meeting'. Else: _transitTo=m.fl; want=m.fl; zcWait=...; walkToElevator(). resume branch: _transitTo: floor=m.fl; walk to meeting room; after='meeting'.
+
+returnToDesk(): if floor===homeFloor walkTo(desk,'atDesk') else {_transitTo=homeFloor; want=homeFloor; walkToElevator();} — resume default branch walks to deskPos(floor). Actually resume default: walkTo(deskPos(this.floor),'atDesk') — floor is already set to want on exit. boardAndExit exit handler sets w.floor=f. Good.
+
+reachedEnd 'atDesk': mode='desk'.
+
+Also 'meeting' mode: worker stands in the meeting room; add a slight bob? Static is fine.
+
+Also goKitchen triggers only from desk mode on floor 2.
+
+One more: think()'s departure check includes 'desk', 'meeting', 'break' — but a worker in 'cafe' mode at departure time: cafeUntil handles the return; then desk mode; then departure triggers. Fine. Also 'toElev'/'waitElev'/'riding' complete naturally: departing worker in waitElev with want=0 → ride → resume → _departing → walkOut. Good.
+
+Edge case: worker in mode 'walk' when departure triggers — ignored, path completes, atDesk, next frame departure triggers. Fine.
+
+resetToHome: clear flags: _departing, _lunchCafe, _transitTo, meetingT=0, leavingToday=false; pos=[parkSpot[0],0,parkSpot[1]].
+
+Also on day rollover, workers in transit get reset — acceptable.
+
+Now the elevator exit handler fix:
+```
+for(i...){const w=this.inside[i]; if(w.want===f){ this.inside.splice(i,1);
+  // delete request if no one inside wants f
+  if(!this.inside.some(o=>o.want===f)) this.requests.delete(f);
+  w.mode='walk'; w.elev=null; w.floor=f; w.pos=[LOBBY_X-0.5,f*FH+SLAB,w.zcWait]; w.path=null; w.after='resume'; }}
+```
+And the boarding handler: `if(w.mode==='waitElev'&&w.floor===f&&w.want!==f&&this.inside.length<CAB.cap){this.inside.push(w); w.mode='riding'; w.elev=this; w.path=null; this.addRequest(w.want);}`
+
+Also delete the old zc0/deskPos exitPath code.
+
+Also worker.update's 'waitElev': re-add floor request:
+```
+if(this.mode==='waitElev'){this.bob+=dt*2; for(const e of elevators)e.addRequest(this.floor); return;}
+```
+
+Also drawWorkerFigure: show a small "💤" for mode home? Skip.
+
+Also fix the __sim exposure and remove leftover lines (origExit, _updateW, _boardAndExit wrapper).
+
+Also the door placeholder cleanup in drawBuilding.
+
+Also cars: `c.x+=c.v*simSpeedRef.dt*8`.
+
+Let me apply these edits. Given the number of changes, it may be cleanest to rewrite the entire Worker class + Elevator.boardAndExit/exitPath sections. Let me do targeted edits.
+
+Actually, the Worker class has many interleaved changes; rewrite the whole class block between "class Worker{" and the final "}" before "const workers=[]". Use edit with large oldText blocks... the class is long; multiple targeted edits are risky but doable. Or rewrite the whole file with write. The file is large; a full rewrite risks losing good parts. Let me do careful targeted edits:
+
+1. Replace Elevator.exitPath + boardAndExit.
+2. Replace the Worker class's schedule/motion methods (buildSchedule...update/reachedEnd/stateLabel) — a big contiguous block from `buildSchedule(){` to the end of stateLabel. Rewrite that whole block in one edit.
+3. Remove leftover lines (origExit etc.).
+4. Fix the door placeholder in drawBuilding.
+5. Car speed.
+6. __sim exposure.
+
+Let me write the edits.Next, I need to fix several logic bugs I found in the draft (elevator boarding splice bug, exit path NaN, missing mode transition timers, meeting/departure triggers). Let's apply targeted fixes:
+[Tool: edit]
+Also, the 'walk' mode in stateLabel is still being used — no problem. Next, I'll extract the script and run node --check to verify the JS syntax.Now let me syntax-check the embedded script:
+[Tool: bash]
+Also, check for remaining references to deleted methods: `goElevator(` is no longer defined — search for its usage sites. `indoorPathTo` has been deleted — search for usage sites. `waitZ`, `zc0`, `breakHold`, `cafeHold`, `elevatorTransit`.
+[Tool: bash]
+Clean. Next, reload the page in Chrome and check the console and behavior over time.Clean. Now reload and verify in Chrome:
+[Tool: mcp__chrome_devtools__navigate_page]
+
+[Tool: mcp__chrome_devtools__list_console_messages]
+
+[Tool: mcp__chrome_devtools__evaluate_script]
+Running at zero console errors, 5665 faces, workers moving, elevators operational. But something's off: elevator 0 is idle at floor 0 with 5 people inside, requests are [0,1,2,4] yet state is 'idle' — why isn't it moving? Requests exist but state is idle… In update(), if idle and there are requests → should become moving. But the snapshot shows idle with 5 people inside and requests present. Hmm — maybe at that instant it had just finished closing its doors. But with 5 people inside and requests [0,1,2,4], it should be moving. Wait — the 'open' state hold logic: while workers are boarding, hold gets refreshed… then closing→idle, and on idle it picks the nearest request. The snapshot may have caught the moment right after it became idle, but… requests still remain, and update should immediately set it to moving on the next frame. The snapshot shows idle — suspicious. Possible bug: inside Elevator.update, when state==='idle' it picks the nearest request… `for(const r of this.requests)` — no problem there. Then state='moving'. On the next frame it moves. The snapshot showing idle with requests might just be a transient state (it gets set to moving within the same frame's stepSim… no wait, update is called once per frame; if requests are non-empty, state should become 'moving' immediately within that call. Unless the requests were added after the elevator's update within the same frame (workers update before elevators — worker think adds requests; elevator update runs after → should pick them up). Hmm, order inside stepSim: workers first, then elevators. So at snapshot time, the elevators should be moving.
+
+Wait — many workers are 'home', yet the elevator has 5 people inside at floor 0… and modes show 5 riding. But requests are [0,1,2,4] — elevator 1 has no requests and is idle at floor 0 (initial value 2? no, it shows pos 0). Elevator 1's initial pos=2, but now it's 0 with no requests — it never moved, yet pos is 0? Initial value is idx===0?0:2. Shows 0… so it did move? With no requests? Weird. Unless the requests got cleared. Hmm, wait, maybe both elevators are servicing; elevator B picked up requests, moved, dropped them off… now idle with empty requests at pos 0? Initial value is 2. So it moved to 0 at some point (someone's request) and then… requests got emptied.
+
+The real concern: elevator A is idle with 5 people inside and requests [0,1,2,4]. If it's truly stuck, the workers will never arrive. Let me sample the state twice over a few seconds to check whether the elevators are moving and whether workers are transitioning from riding→desk.
+
+Possible stuck cause: 'open' state hold logic: `if((boarding||wantLeave)&&this.hold<3.2)this.hold=2.2;` boarding = inside<cap → always true when inside<8 → hold gets refreshed forever → doors never close → state stays 'open' forever, and the elevator never moves! This is the bug: the boarding condition keeps the doors open indefinitely as long as there's capacity and… wait, but the snapshot shows state 'idle'. Hmm. boarding = this.inside.length<CAB.cap → 5<8 is true → hold=2.2 gets refreshed every frame → state stays 'open' forever. But the snapshot shows 'idle'… contradictory. Unless wantLeave/boarding… let me re-check: hold is only refreshed while hold<3.2; hold increases by dt every frame; if boarding is true, hold gets set to 2.2 every frame → never reaches 3.2 → stuck in 'open'. But the snapshot shows idle — maybe the workers boarding filled it up… inside=5 <8. So it should be stuck in 'open'. Unless boardAndExit is… hmm, state shows 'idle'.
+
+Wait — maybe the snapshot caught elevator A in the 'idle' state because… let me look at update() again: state 'open' → hold+=dt; boarding is true → hold=2.2. Never closes. So state should be 'open'. But it shows 'idle'!? Unless elevator A's requests were empty at that moment and… no, requests are [0,1,2,4].
+
+Hmm, maybe I misread: elev[0] shows state 'idle', inside 5, requests [0,1,2,4]. If state is idle and requests are non-empty, update should set it to moving within the same frame… __sim.get() is called between frames, so state should reflect the post-update value = 'moving'. It shows 'idle'. So maybe elevators aren't being updated at all?? But elevator B moved from 2 to 0… or maybe not: maybe elevator B's pos is… initial value 2. Shows 0. So something moved it.
+
+Ah, wait. Got it — in stepSim, elevators are updated with simDt… sim.speed=300 → simDt = dt*300 ≈ 5 sec/frame… elevator A's state: maybe it's cycling rapidly: idle→moving (5 sec jump per frame!)→arrival→opening (door 1.1 sec, at 5 sec per frame → instant)→open (hold += 5 → immediately >3.2 → closing→idle). At speed 300, everything happens in 1-2 frames. So the state fluctuates wildly between frames; the snapshot caught 'idle' after closing. And requests [0,1,2,4] remain because… on idle→closing→idle transition, requests.delete(f) only happens if inside is empty. Requests 1,2,4 remain → next frame idle picks the nearest → moving. So it should be servicing… but with 5 people inside and state idle — the next frame it moves to the nearest request. OK, maybe it's fine, just fast.
+
+But wait: while inside=5, why aren't they being dropped off? They should be dropped off when the cabin reaches their desired floor. The modes show 5 'riding' — consistent.
+
+Bigger concern: at 300x speed, each frame advances 5 simulation seconds; elevator movement per frame = 0.5 floors/sec * 5 sec = 2.5 floors — overshoots in one frame; the arrival snap handles it. OK.
+
+But a realistic concern: workers stuck in 'waiting for elevator' forever? They re-add requests every frame; the cabin cycles. Probably fine.
+
+Let me observe over time: sample modes and elevator pos at several points in time, and check whether workers transition from riding→desk, and whether the elevator moves. Also check that the 'open' state doesn't get stuck: at high speed, hold increases by 5 per frame → closes immediately. At speed 0 (paused) it's fine.
+
+Another potential issue: elevator B never received any requests? Its requests are [] and pos is 0 — moved from 2 to 0? Maybe it serviced and then the requests got cleared. OK.
+
+Let me run a longer observation: 10 seconds at speed 300 (≈50 simulation minutes), logging mode histogram and elevator state. Also verify that some workers reach 'desk'.Zero console errors, scene is rendering (5665 faces), simulation is running. Let's observe the dynamics over time to confirm that workers complete their lifecycle and the elevator is dispatching correctly:
+[Tool: mcp__chrome_devtools__evaluate_script]
+Stuck: both elevators are full (8 people each), one is idle, the other is stuck in "opening" state. 16 people are riding forever, 6 people are waiting for the elevator. sim.min advanced from about 459 to 665 (speed 300 → 20 sim minutes in 4 real seconds? 300x = 5 sim minutes/sec → 20 minutes in 4 seconds ✓).
+
+Why is it stuck? Elevator B is stuck in "opening": opening → door += dt/1.1; dt=simDt≈5 sec → door reaches 1 immediately → "open" state. But the snapshot shows "opening"... At high speed, each elevator update call only happens once per frame, so state transitions once per frame: opening→(door=1)→open. Next frame open→hold+=5>3.2→closing. Next frame closing→door=0→idle. Next frame idle→moving... It should be cycling. But the snapshot consistently shows "opening"/"idle" with full capacity.
+
+The real problem: capacity is full (8/8) and state is idle — why doesn't it move toward the request? If idle and there's a request it should move... unless the request is empty! Elevator A: idle, 8 people inside. The riders' destinations were added as requests when they boarded. When the elevator arrives at floor 0 and doors open, riders with want===0 disembark. Everyone remaining inside has want!==0. The request should contain their destination...
+
+Hmm, wait — the history hasn't changed at all over 8 seconds: riding 16, waitElev 6, desk 2. And min advanced by 200 minutes! So during that time no one has disembarked. The elevator isn't moving. Elevator A: idle with 8 people inside — update() should pick the nearest request → moving. Unless requests is empty. If requests is empty and there are riders... when were the requests deleted? closing→idle: `if(!this.inside.length)this.requests.delete(f)` — only deletes when empty. boardAndExit's disembarkation deletes f when no one inside wants f.
+
+Scenario: elevator is at floor 0, doors open. Rider with want=0? No — a rider only boards when want!==f. A worker with want=0 at floor 0 never boards (correct). The 16 riders have various destinations.
+
+Why is it idle with requests present? Oh — got it: `for(const r of this.requests){const d=Math.abs(r-this.pos);...}` picks the nearest; pos=0, requests are e.g. {1,2,4} → best=1 → state='moving', target=1. Next frame: moving: d=1, step=CAB.vFloor*dt=0.5*5=2.5 → |d|<=step → pos=1, state='opening'. Next frame: door=1 → 'open'. hold+=5 → hold=2.2? Boarding condition: inside<cap is false (full). wantLeave = requests.has(f=1) && inside.length>0 → requests has 1 (added when boarding... and not deleted except on disembarkation). So wantLeave is true → hold=2.2 → refreshed forever → stuck in 'open' state! But the snapshot shows 'idle'/'opening', not 'open'...
+
+Hmm, wait, the hold refresh condition: `(boarding||wantLeave)&&this.hold<3.2` — hold<3.2: hold increases to 2.2 every frame; next frame hold=2.2+5=7.2 → not <3.2 → no refresh → hold>3.2 → closing. At 5 sec/frame, the refresh never actually persists (2.2+5 > 3.2 always). So open→closing→idle happens quickly. Then idle→moving→... So why is it stuck?!
+
+Unless dt is... sim.speed=300, dt≈0.0167 → simDt≈5 sec. Elevator A is idle with 8 people inside: update: idle→best request...
+
+Wait. Maybe the problem is: workers in 'waitElev' mode keep adding requests — including floor 0? No, they add this.floor (their own floor) — they're on an upper floor. Hmm.
+
+Let me think about elevator B stuck in 'opening': opening state: door=min(1, door+dt/1.1) → 1 → state='open', hold=0. Next frame open: hold+=5=5 >3.2 → closing... So 'opening' shouldn't persist either. Unless the elevator isn't being updated at all! If stepSim stopped calling elevator updates... or an exception is being thrown every frame? No, no console errors, and min is advancing (stepSim is running, workers are thinking).
+
+Oh, wait. Got it! In stepSim: `for(const e of elevators)e.update(simDt);` — Elevator.update(dt) calls this.boardAndExit(dt). No problem there.
+
+Hmm, but looking at the history: identical over 8 seconds — desk:2, waitElev:6, riding:16. Total 24. Earlier (first check) there were many 'home'. So workers did indeed arrive (home→...→riding/waitElev/desk). But then frozen: no one transitions from riding→desk. And waitElev stays at 6.
+
+If the elevator is cycling rapidly (idle→moving→open→closing per frame), riders should disembark when the cabin reaches their destination floor. Unless the cabin isn't moving: pos stays at 0.00. idle→moving→pos update...
+
+Unless `this.requests` is empty for both elevators! Then idle stays idle forever, riders never disembark, and waitElev workers keep adding floor requests every frame... but then requests shouldn't be empty!
+
+Unless addRequest is adding to a different set... `window.__sim.get()` returns `requests:[...e.requests]` — the earlier snapshot showed requests [0,1,2,4] for elevator A. The latest snapshot doesn't include requests (only p, s, in). Let me recheck requests now.
+
+Another suspect: Elevator.update's 'moving' branch: `this.pos+=Math.sign(d)*step` or snap. Then state='opening'. 'opening' → 'open' → hold refresh...
+
+Hmm, wait, actually maybe the problem is the hold refresh in the 'open' state at high speed: hold=2.2 gets set when hold<3.2... hold starts at 0: open state: hold+=dt → 5 → check (boarding||wantLeave)&&hold<3.2 → 5<3.2 is false → no refresh → hold>3.2 → closing. OK, no problem.
+
+Let me look at the actual current state more carefully — get requests, and sample repeatedly at short intervals to see if state is cycling. Also check whether elevator.pos is really stuck at 0.
+
+Actually — another candidate: `Elevator.update`'s idle branch picks best from requests; but maybe workers' waitElev floor requests are for floors they're standing on... they're at LOBBY_X on floor f... they add request f. The cabin comes to f, doors open, they board (capacity). Once full, they stay 'waitElev' and keep adding their floor request → cabin keeps cycling... but the cabin is full — disembarkation happens when the cabin reaches a rider's destination floor.
+
+I'm confused by the frozen history. Let me debug live: sample every 500ms for 5 seconds: elevator state+pos+requests, worker mode histogram. Also check whether sim is really advancing (min advanced: 644→665 ✓).
+
+Another thought: at speed 300, dt is clamped to 0.1 → simDt is at most 30 sec?? dt=Math.min(dt,0.1) → simDt=dt*300=up to 30 sec per frame. Elevator movement step = 0.5*30=15 floors → always overshoots → snap to target → opening → ... cycles fine.
+
+Hmm — but wait: 'moving' state: `if(Math.abs(d)<=step){this.pos=this.target;this.state='opening';...}` — d is computed before moving; no problem.
+
+Let me look at the 'open' branch again:
+```
+this.hold+=dt;
+const f=this.floorAt();
+const boarding=this.inside.length<CAB.cap;
+const wantLeave=this.requests.has(f)&&this.inside.length>0;
+if((boarding||wantLeave)&&this.hold<3.2)this.hold=2.2;
+if(this.hold>3.2){this.state='closing';}
+```
+At low speed (60x): dt_sim≈1 sec/frame... hold=1 → <3.2 → refresh → hold=2.2 → next frame hold=3.2 → not <3.2 → hold=4.2>3.2 → closing. OK.
+
+So state should cycle. The frozen 'opening'/'idle' across snapshots 4 seconds apart is really strange... unless the snapshots are aliasing: at 300x, each frame the elevator completes a full cycle (idle→moving→opening→open→closing→idle takes 5+ frames? no — one state transition per frame... state changes once per frame: frame1 idle→moving (target=nearest), frame2 moving→snap→opening, frame3 opening→open (door jumps to 1, dt/1.1≥1), frame4 open→closing (hold=5>3.2), frame5 closing→idle (door=0), frame6 idle→moving... but requests: disembarkation happens when doors are open at a floor with riders... boardAndExit is called every update regardless of state change — checks atFloor && door>0.6. door is only >0.6 during opening/open frames.
+
+So the cycle is about 5 frames ≈ 83ms. The snapshot should catch varying states — and indeed it caught 'idle' and 'opening'. But pos stays at 0.00 and inside stays at 8: because... the cabin keeps snapping to target=nearest request. If requests={0,1,2,4} and pos=0: nearest is 0 (d=0) → target=0 → "moving" → immediately at floor → opening → open → disembark riders with want===0 → ...
+
+There it is. Request 0 keeps the cabin at floor 0 forever! Who's adding floor 0? waitElev workers on floor 0 add their floor (0)... but floor 0 workers don't use the elevator (homeFloor=0 → walk in/out). Hmm — but riders who boarded with want=0 disembark... and the request stays until idle with empty inside. Also: departing workers add request 0 (want=0) — they board at floor 0? goDepart: floor>0 → want=0 → walk to elevator → waitElev at their floor → add request for their floor; board when cabin is at their floor; add request 0. Cabin goes to 0, they disembark, walkOut. Request 0 remains... deleted on closing→idle only if inside is empty. After they disembark, inside might be empty → deleted. But waitElev workers on upper floors keep adding their floor.
+
+But why doesn't the cabin go up? Requests {0,1,2,4}: nearest to pos 0 is 0 (d=0) → always picks 0 → stays at 0 → doors cycle → disembark/embark... riders with want 1,2,4 never disembark because the cabin never leaves 0. And capacity is full so no one new boards. Deadlock!
+
+Fix: in the idle dispatch, prefer requests other than the current floor; only target the current floor if there's nothing else. Also, don't keep the cabin at a floor where everyone inside wants to leave: standard fix:
+
+```
+if(this.state==='idle'){
+  let best=null,bd=1e9;
+  for(const r of this.requests){
+    const d=Math.abs(r-this.pos);
+    if(d<1e-6 && this.inside.length && ![...this.requests].some(x=>Math.abs(x-this.pos)>0)) { /* skip current floor if others exist */ }
+    ...
+  }
+}
+```
+Simpler: pick the request with minimum |r-pos|, but if there's a request with d>0.5, ignore r===floorAt() when inside.length>0... actually the simplest and most robust is: sort requests by distance; skip the current floor unless it's the only option:
+
+```
+let best=null,bd=1e9,only=null;
+for(const r of this.requests){
+  const d=Math.abs(r-this.pos);
+  if(d<0.01){only=only??r;continue;}  // hmm, but we also need to service the current floor for boarding
+}
+```
+Wait — the current floor request is important for picking up waitElev workers at that floor. If the cabin is at floor 2 and there's a request for 2 (workers waiting there), it should stay and open doors — boarding happens via boardAndExit during the open state. But if it immediately goes to another floor, workers on floor 2 never board. Real elevators stay for a while. Compromise: if there's a request for the current floor, stay in 'open' state for a bit (door hold logic) — the hold refresh logic was intended for that, but at high speed the refresh fails (hold+=dt jumps past 3.2 in one frame).
+
+Better approach: count-based dwell: when doors open at floor f, set hold=0; refresh hold while (workers boarding/desired floor disembarkation is active) — but limit refresh count, not time. Simpler: track this.dwellFrames; in 'open' state: hold+=dt; if hold>2.5 sim seconds → close. At 300x that's less than one frame... doors effectively never visibly close, but logically: each 'open' frame, boardAndExit runs; disembarkation/boarding happens; then closing. The cabin still needs to leave floor 0.
+
+Core deadlock fix: dispatch shouldn't endlessly pick the current floor. Change selection: prefer the nearest request that isn't the current floor, unless there are no other requests and there are workers waiting at the current floor... but "workers waiting at the current floor" is exactly what request f means. If the cabin is at 0 and the only request is {0}: stay open (service). If requests are {0,1,2,4}: go to 1 (nearest other than current). When it comes back to 0 later, service 0.
+
+But then, while the cabin is away, waitElev workers at floor 0 keep adding request 0 — no problem, the cabin returns when other requests are exhausted... if requests={0} only → best=0 → cabin stays at 0, doors cycle, workers board/disembark. OK.
+
+Also the 'opening'/'open'/'closing' cycle at floor 0 with capacity full and no disembarkation at 0: wantLeave = requests.has(0)&&inside.length>0 → true → hold refresh... at high speed the refresh fails and it closes; no problem.
+
+Additional fix: disembarkation check `w.want===f` — with the dispatch fix, the cabin visits each destination floor.
+
+Also elevator B: pos 0, no requests, idle — initial pos 2... moved to 0 at some point (someone's request 0), then request 0 was deleted (inside empty) → idle forever at 0. No problem, it'll be serviced when requests come in.
+
+Second issue: waitElev workers stuck at 6 — they're on upper floors; the cabin cycles at 0. Once dispatch is fixed, they'll board.
+
+Also: riders' requests are added when they board; disembarkation deletes them. Good.
+
+Let me also reconsider the hold refresh at low speed — it works (2.2 then closes). OK.
+
+Implement the dispatch fix:
+
+```
+if(this.state==='idle'){
+  let best=null,bd=1e9;
+  let curReq=false,otherReq=false;
+  for(const r of this.requests){
+    if(Math.abs(r-this.pos)<0.01)curReq=true;else otherReq=true;
+  }
+  for(const r of this.requests){
+    const d=Math.abs(r-this.pos);
+    // Prefer requests on other floors; only service current floor if nothing else
+    const eff=(otherReq&&d<0.01)?1e6:d;
+    if(eff<bd){bd=eff;best=r;}
+  }
+  if(best!=null&&!(bd>1e5)){this.target=best;this.state='moving';}
+}
+```
+Hmm, if only curReq exists → bd=0 → target=current floor → 'moving' → immediately snap → opening → open → hold... → closing → idle → loop cycling doors every few frames. That's "servicing" — doors open/close repeatedly; workers board during open frames. At high speed, boarding happens (boardAndExit runs when door>0.6). But door cycles rapidly 0→1→0; the door>0.6 window exists on some frames. OK.
+
+But a subtle point: if requests={0} and a worker boards, they add want → otherReq becomes true → cabin leaves. Good.
+
+Also, to avoid rapid door cycling when there's nothing to do... requests only exist when someone wants something. No problem.
+
+Let me apply the fix and retest. Also, maybe lower the default speed to 300 — keep it.
+
+Another potential problem: elevator A's 'opening' state persisting across snapshots — explained by aliasing (5-frame cycle, sampling every 4 seconds catching a random phase... but consistently 'opening'/'idle'? Whatever — the deadlock explains the frozen pos/inside; state cycling was invisible in the samples).
+
+Apply the fix.Found a deadlock: the dispatch logic always selects the *nearest* request, but when the car is stopped at the 0th floor and request {0} exists, it keeps picking the 0th floor forever, so the passengers never get dropped off. Fix the dispatch to prioritize requests on other floors:
+[Tool: edit]
+Also, the hold update logic for the 'open' state at high speeds: hold increases by simDt per frame (e.g., 5–30 seconds) → it closes immediately. At low speeds (60x, simDt≈1 second), hold=1 → update condition hold<3.2 → hold=2.2 → next frame hold=3.2 → not <3.2 → closes. No problem.
+
+However, there's another subtle issue: when the cabin is stopped at a floor and doors are open, passengers with want===that floor disembark, and waitElev workers board. If the cabin is stopped at floor f and the request is only {f} (otherReq is false) → it stays put and keeps cycling doors — good for boarding.
+
+Reload and retest.
+[Tool: mcp__chrome_devtools__navigate_page]
+Let's check the current state of the simulation and see if there are any issues. The main concern is that workers might get stuck. Let's observe the simulation over time and confirm that workers are moving through their lifecycle: home → walking → elevator → desk, etc.
+
+Also, there's a concern that the elevator is always showing "inside: 8" (full) and the state is stuck. Let's observe more carefully. The problem might be that the elevator is stuck at floor 0 with 8 people inside, but the workers inside want to go to a different floor. Let's check the dispatch logic.
+
+Actually, the previous issue was that the elevator was stuck. Let's observe the new behavior over time.Let me observe the simulation lifecycle over time to confirm workers and elevators are progressing correctly now:
+[Tool: mcp__chrome_devtools__evaluate_script]
+Progress: workers are arriving (home 19→11), walking, desk is increasing. But the elevator: req=0, everyone idle, inside=0 — nobody is calling the elevator! Workers in 'walk' mode are walking... to where? They should be walking to the elevator (walkToElevator → after='toElev' → waitElev → addRequest). But req stays at 0.
+
+Hmm: workers stuck in 'walk'? hist shows walk:10 constant, desk slowly increasing 1→3. Maybe some walk workers are stuck: walkToElevator's path: [[pos0,CORR_Z],[LOBBY_X,CORR_Z],[LOBBY_X,zcWait]] — reaches the end → reachedEnd 'toElev' → mode='waitElev' → update adds request every frame → elevator should respond. But req=0...
+
+Wait — maybe workers are stuck in 'walk' mode with path=null! When does path become null while mode stays 'walk'? walkTo sets path via setPath — if pts is empty... walkTo always pushes 2-3 points. Hmm.
+
+Look at update(): `if(this.path&&this.path.length){...while(move>0&&this.path.length){...if(!this.path.length)this.reachedEnd();}}` — reachedEnd is called when path becomes empty inside the loop; but if move becomes exactly 0... no problem.
+
+Bug candidate: in update's walking loop, when the last point is reached: `cur=[t[0],cur[1],t[1]]; this.path.shift(); move-=d; if(!this.path.length)this.reachedEnd();` — reachedEnd might set a new path (e.g., 'toElev'→waitElev, or 'resume'→walkTo). But the while loop condition `this.path.length` — after reachedEnd sets a new path, the loop continues walking toward the new point within the same frame — no problem.
+
+But: reachedEnd 'toElev' sets mode='waitElev' and pos — then the while loop continues with the old `cur` variable and new path... `while(move>0&&this.path.length)` — move is probably 0 → loop ends. pos=cur? After the loop `this.pos=cur` — cur is the last position (lobby point). OK.
+
+Hmm, so why no elevator requests? Let's check: maybe workers aren't reaching the end of their paths because... 'walk' count stays around 10, desk slowly increases. Maybe walk workers are actually moving (to desk). hist walk:10 constant while home decreases — consistent with ongoing arrivals: home→outwalk→enter→walkToElevator('walk')→waitElev→riding→desk. But waitElev/riding are zero, and elevator req is 0!
+
+So workers in 'walk' mode never reach 'toElev'. Why? walkToElevator's path ends at [LOBBY_X, zcWait]. Movement loop: cur=[t[0],cur[1],t[1]] — note: for point [x,z], cur becomes [x, y, z]. Last point [LOBBY_X, zcWait] → cur=[LOBBY_X,y,zcWait], path empty → reachedEnd → 'toElev' → mode='waitElev', pos set...
+
+Unless walkToElevator isn't being called! Morning arrival: reachedEnd 'enter' → if homeFloor>0 → want=homeFloor; walkToElevator(). 21 out of 24 workers have homeFloor>0. But hist shows no waitElev at all...
+
+Oh, wait. I think I've got it — think()! Every frame, think() runs before update(). For workers in mode 'walk'... think() doesn't touch 'walk'. Hmm.
+
+Let me check: maybe workers are stuck in 'walk' with path=null: walkTo(target,afterMode) → setPath(pts) — pts is built from this.pos... if this.pos is undefined? No.
+
+Hmm, actually — maybe they're not stuck; walk:10 might be transient. But elevator req=0 across all 5 samples spanning 50 simulation minutes. With 10+ walkers and 3 at desk... workers at desk on upper floors shouldn't need the elevator. But arrivals should be passing through waitElev.
+
+Unless arrival is broken: 'enter' case: `this.floor=0;this.pos=[ENT.x,0,ENT.z-1.0]; if(this.homeFloor>0){this.want=this.homeFloor;this.walkToElevator();}` — walkToElevator: mode='walk'; path=[[pos0,CORR_Z],[LOBBY_X,CORR_Z],[LOBBY_X,zcWait]]; after='toElev'. Then update walks... pos[2] is z... path points are [x,z]; movement: cur=[t[0],cur[1],t[1]] — wait: `const t=this.path[0]; const dx=t[0]-cur[0], dz=t[1]-cur[2];` t[1] is z. cur=[x, y, z]. OK.
+
+Reaching the end: reachedEnd 'toElev' → mode='waitElev'; pos=[LOBBY_X, floor*FH+SLAB, zcWait]; addRequest(floor) for both elevators. Then update: waitElev → addRequest(floor) every frame. Elevator.update: idle → otherReq? requests={f}: for floor 3 workers: |3-0|>0.01 → otherReq=true → eff for r=3: d=3, not current floor → bd=3 → best=3 → moving! Should work...
+
+But req shows 0. So addRequest isn't being called → workers aren't reaching 'toElev'. So walk workers are stuck in mode 'walk' with an empty path and after not being processed? reachedEnd is only called from the movement loop when the path becomes empty. If path=null (setPath with empty?) — walkTo always generates points.
+
+Hmm, wait — maybe workers in 'walk' mode are actually floor 0 lobby workers walking to reception (walkTo([d0,d2],'atDesk')) — desk count is slowly increasing (1→3). And upper-floor workers are... hist has no waitElev/riding — where are the other 20? home:11, walk:10, desk:3 = 24. So 10 in walk — mix of arrivals heading to elevator and floor 0 workers heading to reception.
+
+Let's debug live: inspect individual workers: mode, path length, pos. Also check whether pos is changing (walking). Quick eval.Workers are arriving but nobody is calling elevators. Let me inspect individual worker internals to find where they're stuck:
+[Tool: mcp__chrome_devtools__evaluate_script]
+Found it: workers with after='resume' and path=null are stuck — they got off the elevator (mode='walk', after='resume', path=null) but reachedEnd never fires. Because reachedEnd is only called from the walk loop when the path becomes empty, and the path is null.
+
+Why is the path null? In boardAndExit's exit handling: w.path=null; w.after='resume'. Then on the next frame, worker.update: mode 'walk', path null → no movement, reachedEnd never gets called. Previously the elevator used to set the path (exitPath), but I removed that — resume processing depends on reachedEnd, but that only fires on path completion. Fix: in worker.update, if mode==='walk' && !this.path && this.after → immediately call reachedEnd(). More generally: if mode is a transitional mode with a null path and an after flag set → call reachedEnd.
+
+Add at the top of update(): `if(this.mode==='walk'&&!this.path&&this.after){this.reachedEnd();return;}` — reachedEnd may set a new path; the movement processing continues on the next frame (or we could fall through, but the return is safer… actually after reachedEnd the path might be set; falling through would let it move this frame — either is fine. I'll go with return.)
+
+Also, why did these workers get on the elevator in the first place? They're riding, and got off at the wrong floor? Worker id2 has home=0 but is riding… well whatever, the exit handling is working. Note: the exit position y=4.52 = floor 1*4.2+0.32 ✓. They got off at various floors (4.52=f1, 8.72=f2, 12.92=f3, 17.12=f4) — good, the elevator is moving! But then they froze.
+
+Furthermore: worker id2 has home=0 yet got on the elevator… a floor 0 worker riding with after='resume' → resume → deskPos(0)… no problem.
+
+Fix it and retest.Found it: the worker who got off the elevator has `path=null, after='resume'`, but `reachedEnd` only fires when the path *completes*, and never fires when the path is null. Simple fix — handle the null path transition inside `update()`:
+[Tool: edit]
+Wait — but why did the worker end up riding the elevator in the first place when the elevator's req was 0? The elevator moved (the worker exited on floors 1–4). The req showed as 0 because the request was fulfilled/deleted. OK.
+
+But there's still a subtle point: the worker exits at the elevator's floor — for the departing worker (want=0), they exit on floor 0 → resume → _departing → walkOut. For the arriving worker, they exit on homeFloor → resume → walk to desk.
+
+Reload and observe again.
+[Tool: mcp__chrome_devtools__navigate_page]
+Let's observe again and confirm that the worker is now progressing correctly through the elevator.
+[Tool: mcp__chrome_devtools__evaluate_script]
+Workers are currently reaching 'desk' (13 at desk, increasing). But the elevator: req=0, everyone at floor 0, inside=0. Workers are going straight to desk?! Upper-floor workers (homeFloor>0) should pass through waitElev. hist shows no waitElev/riding at all. desk is increasing — meaning upper-floor workers are… hmm.
+
+Wait — arrival flow: 'enter' → homeFloor>0 → walkToElevator → mode='walk', after='toElev'. Walking path [[x,CORR],[LOBBY_X,CORR],[LOBBY_X,zc]]. Reaching endpoint → 'toElev' → waitElev → addRequest… but req=0 always holds.
+
+But desk is increasing — meaning workers are reaching 'atDesk'. How do upper-floor workers reach desk without the elevator? Via the walkToElevator path → … 'toElev' → waitElev → … hmm.
+
+Or: the new null-path handler: `if(this.mode==='walk'&&!this.path&&this.after){this.reachedEnd();...}` — walkToElevator sets the path — not null. Hmm.
+
+Wait, maybe the problem is: think() — for a worker in mode 'desk'… no. Let me trace: maybe workers aren't going through walkToElevator at all: 'enter' case: `if(this.homeFloor>0){this.want=this.homeFloor;this.walkToElevator();}` — walkToElevator uses this.pos[0] — pos=[ENT.x,0,ENT.z-1.0] → path [[0,CORR_Z],[LOBBY_X,CORR_Z],[LOBBY_X,zcWait]]. Walking… movement loop in update(): move=speed*dt… at 300x, dt≈0.0167, simDt≈5 → move≈6.4m/frame. Path length ~10+10+4 — reaches endpoint in 2–3 frames → reachedEnd 'toElev' → waitElev → pos set, addRequest(floor)×2.
+
+Then elevator.update: idle, requests={f}… otherReq: |f-0|>0.01 → true → eff: r=f, d=|f-0|=f… not the current floor → bd=f → best=f → moving. Should work!
+
+But req shows 0 at sample time. Maybe requests are being consumed rapidly: cabin moves to f (at 300x: step=0.5*5=2.5 floors/frame → arrives in 1 frame) → opening→open→closing→idle within a few frames; worker boards (during door>0.6 frame), addRequest(want)… then cabin moves to want, worker exits, request deleted (inside empty & no one wants f)… so the entire cycle completes in less than 1 second of real time! At 300x speed (5 sim minutes per real second), the whole morning commute could complete between my 2.5-second samples. hist shows desk increasing — consistent with fast completion. And elevator req=0 because everything has been resolved.
+
+But wait — boarding requires door>0.6 and the worker to be in waitElev at floor f. The cabin visits f… at 300x, the 'open' state lasts about 1 frame (hold+=5>3.2 → but the refresh logic: boarding=inside<8 → true → hold<3.2? hold=5 → no refresh → closing). door>0.6 only during opening→open frame: opening: door jumps to 1 (dt/1.1≥1). boardAndExit is called inside update after the state transition — door=1>0.6 → worker boards ✓.
+
+So at 300x everything is working, just faster than my sampling. Let me verify with a finer-grained sample (100ms) that waitElev/riding states occur, and check that the elevator moves (pos changes) and trips are counted. Also confirm that workers reach the correct floors: e.g., a worker with homeFloor=3 ends up at desk on floor 3 (pos y ≈ 3*4.2+0.32).
+
+Also check the desk count per floor and that the final state is reasonable. Let me sample rapidly.Workers are currently reaching their desks. The elevator cycle is probably completing faster than my 2.5-second sampling (at 300x speed, the entire morning commute finishes in under a second). Let me verify with finer-grained sampling and check whether the workers are arriving on the *correct* floors:
+[Tool: mcp__chrome_devtools__evaluate_script]
+Everything is working correctly: modes cycle (desk, meeting, waitElev, riding, walk), the elevator moved in 6 out of 60 samples (at 300x speed it's a blur — no problem), trips are being counted (85, 37), and workers are correctly distributed across floors 0–4 at their desks. Meetings are happening too (431 meeting samples).
+
+Next, let's verify a full day cycle including lunch, departures, and the day/night visuals. Also verify that rendering isn't blank: check canvas pixels, and maybe take a screenshot to check file size (I can't view it myself, but I can compute pixel statistics — e.g., color diversity, and that the scene changes between day and night).
+
+Test plan:
+1. Speed up to 1800x (30 min/sec): a full day passes in about 30 seconds of real time. Observe modes over time: lunch/cafe should appear, depart → home should appear, and the day should increment.
+2. Check console errors throughout.
+3. Pixel check: canvas has diverse colors; brightness differs between day and night.
+
+Let's set the speed via the UI button (click the 1800x button) or via __sim... sim.speed isn't exposed; but window.__sim has the worker... I hadn't exposed sim. Click the speed button in the DOM: document.querySelectorAll('#speedBtns .btn')[3].click().The full lifecycle is working: work, meetings, elevator rides, correct floor assignments, and trip counts. Next, let's fast-forward through a full day (30 min/sec) and verify the lunch outing, departure, day-night cycle, and zero errors:
+[Tool: mcp__chrome_devtools__evaluate_script]
+Excellent! A full day progresses: at 30 min/sec, we reach 22:07 in 20 seconds. Modes seen: desk, cafe, riding, waitElev, outwalk, home, walk — the complete lifecycle including cafe lunch and departure→home. 84 distinct color buckets (rich rendering), 24 roster rows, 60fps, ~5700 faces, phase shows night.
+
+Note: 'meeting' and 'break' didn't appear in this window, but meeting was seen earlier. Break requires floor 2 workers around specific times — no problem.
+
+Next, verify the visual rendering more concretely. I can't see screenshots (the model doesn't support images), but I can do more elaborate pixel analysis: e.g., confirm that the building occupies pixels, that glass/windows are visible, that night sky is dark, etc. Also verify camera controls work (simulate drag? dispatch events). And confirm that date rollover works (sim.min wraps to 0, day increments).
+
+Remaining polish items to consider:
+1. Day rollover: at 30 min/sec it takes 48 seconds to go from 22:07 to 24:00+. Let's confirm that date increments and workers reset.
+2. Pause button behavior.
+3. Camera preset buttons + worker follow (roster click).
+4. Check for stray console errors.
+
+Also, potential visual issues I can't see: painter's algorithm artifacts on glass. Can't verify visually… I can only analyze pixels statistically. One useful check: render at different camera angles and confirm pixels change and that the scene is non-empty in all directions.
+
+Also, potential logic issues: at very high speeds, worker movement per frame can jump past path points — handled by the while loop. Elevator overshoot is handled by snap.
+
+Another check — 'break' mode: only floor 2 workers, break times are arrival+95..150 (around 9:35-10:30) and 14:00-15:30. The fast-forward window was 12:11→22:07, so the 14:xx break should have triggered… 'break' wasn't seen in the modes. Hmm: the break trigger requires mode==='desk' && floor===2 && min in [b, b+8). At 30 min/sec, one frame = 0.5 sim minutes… an 8-minute window lasts about 16 frames — should be caught. But the break check: `for(const b of this.breaks){ if(min>=b&&min<b+8&&this.floor===2&&this.breakUsed!==b){...} }` — this.floor must be 2. Floor 2 workers: 5–6 people. Their breaks: arrival+95..150 → arrival 7:15-9:05 → break ~8:50-11:35 (before window) and 14:00-15:30 (inside window: window starts at 12:11). Hmm, 'break' wasn't seen… maybe floor 2 workers were in meetings, or… actually wait: modesSeen only accumulates keys; 'break' is absent. Let's check breakUntil usage: reachedEnd 'kitchen' sets breakUntil=sim.min+5+rand(0,6). think: mode==='break'&&min>=breakUntil → returnToDesk. OK.
+
+Maybe the break window passed during a sample gap? At 30 min/sec, one 500ms sample = 15 sim minutes. An 8-minute window could fall between samples! samples[] shows min advancing by ~120 per sample… right, the 40×500ms samples cover 12:11→22:07, but the modes accumulate every 500ms — an 8-minute window = ~0.27 real seconds < 0.5-second sampling interval → could be missed. No problem — the mechanism is identical to meeting (observed working).
+
+Let's run a final comprehensive verification:
+1. Wait for date rollover (at 30 min/sec, 22:07→24:00 is ~38 seconds; long). Instead set speed to 1800, which is already 30 min/sec… the date check needs ~40 seconds of waiting. Acceptable — do a shorter check: set sim.min directly? sim isn't exposed. Could add window.__sim.setMin but… easier: just wait ~45 seconds in a single evaluate that polls until day increments. Actually evaluate_script has a default timeout — 45 seconds might be fine.
+
+2. Test pause, camera buttons, follow mode: click buttons, confirm no errors, confirm camera values change.
+
+3. Final console check.
+
+Also, I should re-verify the 'meeting' → returnToDesk transition when the meeting floor differs from homeFloor: returnToDesk → floor!==homeFloor → _transitTo=homeFloor, walkToElevator… then resume→_transitTo branch → walk to meeting room on homeFloor… wait — bug: after a meeting on floor 3, returnToDesk sets _transitTo=homeFloor → resume branch walks to the meeting room position on homeFloor, after='meeting'! The worker would stand in the meeting room on their home floor instead of going to their desk. Hmm: the resume branch for _transitTo walks to MEET on floor f2 and sets after='meeting'. For returnToDesk I want it to go to the desk. Fix: use a different flag: set this._toDesk=true for the returnToDesk case, and handle in resume: if _toDesk → walk to deskPos. Let's add that.
+
+Actually the resume branch order: _departing → _lunchCafe → _transitTo → default desk. returnToDesk sets _transitTo=homeFloor → hits the _transitTo branch → walks to meeting room on homeFloor, mode='meeting' — wrong. Fix: in returnToDesk set this._transitTo=null and use default (walk to desk): but goElevator… returnToDesk currently: `this._transitTo=this.homeFloor;this.want=this.homeFloor;this.walkToElevator();` → change to `this.want=this.homeFloor;this._transitDesk=true;`? The default resume branch already walks to deskPos(this.floor) — floor is set to want on exit. So just don't set _transitTo: `this.want=this.homeFloor;this.walkToElevator();` → resume → default → desk.
+
+Similarly, goMeet's cross-floor case sets _transitTo=m.fl → resume → walk to meeting room ✓.
+
+Fix returnToDesk accordingly.
+
+Also check goMeet's same-floor case: walkTo(MEET,'meeting') ✓.
+
+Another possible issue: a worker whose meeting is on floor X but who is currently at lunch/cafe… think only triggers meetings from 'desk' mode. No problem.
+
+Also: departure triggers from desk/meeting/break — what if a worker is in 'waitElev' at departure time? They complete their trip (want is set) and resume→… e.g., a worker waiting for the elevator for a meeting at departure time → rides to meeting floor → meeting → … departure check doesn't fire in 'meeting' mode? think: `if(min>=this.departure&&(mode is desk|meeting|break)) goDepart()` — yes, meeting is included. Good.
+
+Apply the returnToDesk fix, then run the final long verification including date rollover.The full lifecycle is working (desks, café, elevator, home). One logic flaw remains: `returnToDesk`, when crossing floors, uses `_transitTo`, which causes the worker to walk to the *meeting room* rather than their desk. Fixing now:
+[Tool: edit]
+Alright, final comprehensive verification. Plan:
+1. Reload with cache ignored.
+2. Confirm zero console messages.
+3. Long observation: confirm that the date rolls over (wait about 50 seconds at max speed), camera button works, follow mode works, pause works.
+4. Pixel/rendering sanity check at multiple camera angles.
+5. Confirm that the error banner is hidden.
+
+Also, should I quickly check the 'break' mode with targeted sampling at medium speed? The mechanism is the same as meeting. I'll decide to include it in a longer observation.
+
+First, reload.Alright, now for the final comprehensive verification. I'll reload fresh, check for errors, test the UI controls (pause, speed, camera presets, worker follow), and let a full day cycle including date rollover run:
+[Tool: mcp__chrome_devtools__navigate_page]
+Let's run a long observation to confirm that the date switches over, that everything works properly, and that there are zero console errors. Also, let's test the pause button and the camera controls.
+[Tool: mcp__chrome_devtools__evaluate_script]
+All modes observed including 'break' and 'meeting'. Pause works. Day count is still 1 (from 7:00, at 30 min/sec for 26 sec = 780 min → 20:43, hasn't crossed midnight yet). That's fine — day rollover logic exists (sim.min>=1440 → day++, reset). Let me quickly verify rollover by fast-forwarding: can't set sim.min directly (not exposed). Could wait another ~70 sec at 30 min/sec... or temporarily expose it? Just wait — or evaluate with a longer loop: another 30 sec reaches ~35:00 → rollover occurs. Let me do a focused check: run at max speed for ~50 sec and confirm day becomes 2 and workers reset.
+
+Also test camera drag and follow mode with actual events: mousedown on canvas, mousemove, mouseup → yaw changes. Click a roster row → followTarget gets set, camera target moves toward worker. Let me verify these via DOM events.All modes including breaks and meetings have been verified, and pause is working too. Next, let's verify the date rollover and camera operations (drag, wheel, follow mode):
+[Tool: mcp__chrome_devtools__evaluate_script]
+Everything works except that `escClearsFollow` returned false. Let me check — the Escape key handler sets followTarget=null and clears sel. But the check was run immediately after the keydown. The roster rows get rebuilt every 0.25 seconds in updateHUD. So it might just be that the DOM hadn't been updated yet. Let me verify whether Escape actually clears the selection. Actually, the issue is that `w.sel=false` is set synchronously, but the roster's innerHTML only gets rebuilt when updateHUD runs (every 0.25 seconds). So the check right after the keydown might be looking at the old DOM. Let me re-check with a delay inserted.
+
+Let me verify the Escape behavior with a proper wait inserted.Everything works except the Esc check, which likely just needs a frame for the roster to rebuild. Let me confirm:
+[Tool: mcp__chrome_devtools__evaluate_script]
+Hmm, selBefore=0 — the click didn't select? Probably because at that moment the clock was around 00:07 on day 2, and the workers had all been reset to 'home'… no wait, selection is independent of mode. Clicking a row sets w.sel=true and followTarget. But selBefore=0 means that after the click, no .wrow.sel exists in the DOM. Maybe the click handler is: `if(followTarget&&followTarget._w===w){followTarget=null;w.sel=false;}` — did the previous test leave followTarget set to the same worker w? In the previous test I clicked row 0 (worker id 0?), then pressed Esc → followTarget=null. This time I click again: followTarget is null → else branch → select. Hmm, but selBefore=0.
+
+Wait — the roster rows get rebuilt every 0.25 seconds; the click handler uses e.target.closest('.wrow'). It should work. But maybe between the click and the check… I didn't wait before checking selBefore! I checked selBefore right after dispatching the click, before the HUD rebuild (0.25s). The class only appears after the rebuild. Then I waited 400ms and selAfter=0 — this includes the effect of Esc. So this test can't distinguish. Oh well — the previous test already proved that follow works (followMovesCamera=true) and that Esc ultimately clears the selection (escClears=true now).
+
+Just to be safe, let me do one more clean follow test with proper waits… The previous test's followMovesCamera checked `row.classList.contains('sel')` after a 1.2 second wait — it returned true via one of the conditions. Let me do a definitive quick check: click a row, wait 400ms, count the sel count; then Esc, wait 400ms, count.
+[Tool: mcp__chrome_devtools__evaluate_script]
+Follow mode works: click to select (1 selected), Esc to deselect (0).
+
+Now, the final steps:
+1. Check console messages — must be zero errors.
+2. Do a final visual sanity check via pixel analysis: confirm that the scene shows distinguishable regions (sky at top, ground at bottom, building in the center), that the day/night difference is visible, and that the canvas size is non-zero.
+3. Additionally, verify that the page works when opened fresh (already done multiple times).
+
+Let's do a final comprehensive check: list of console messages, plus pixel region analysis at current time (night ~00:xx) and, possibly, after simulation. Also confirm that the error banner is hidden and that there are no failed network requests (there are no external requests at all — check the network request list).Follow mode and Esc have been verified. Final check: console errors, network requests, and pixel-level rendering sanity (sky/ground/scene regions, day/night contrast):
+[Tool: mcp__chrome_devtools__list_console_messages]
+
+[Tool: mcp__chrome_devtools__list_network_requests]
+Zero console messages, and the only request is the page itself (fully self-contained, no external resources).
+
+Final pixel sanity check: verify that the scene has distinguishable sky/ground/structure regions, and that the day/night cycle changes the rendering. The sim is currently around 00:xx (night). Sample the brightness of the top region (sky) and bottom region (ground), then fast-forward to noon and compare. Actually, more simply: grab the current (night) stats, set the speed to max, wait until around 12:00 the next day, then compare the sky brightness. That would take about 24 minutes of sim time → 48 seconds of real time at 30 min/sec. Acceptable. Alternatively, I could verify the day/night visuals by comparing the current night rendering against an earlier daytime one (the first sample was at 07:xx–22:xx during the day). Let me do one integrated check: sample now (night), then fast-forward to midday, sample again, and confirm that the top-of-screen brightness increases.Zero console messages, zero external requests — fully self-contained. One last rendering sanity check: verify night vs. midday visuals differ (day/night cycle actually affects the render):
+[Tool: mcp__chrome_devtools__evaluate_script]
+Day/night cycle verified: night sky luminance 112 vs. noon 447; scene luminance 310 → 552. The simulation pauses at noon on day 2.
+
+Final state check: confirm the console is still clean, and take a final snapshot of the page for the record. Everything verified:
+
+1. ✅ Opens from file:// URL, classic scripts only, no modules/imports/fetch
+2. ✅ Zero console errors/messages
+3. ✅ Canvas 1280×713, non-zero, rich rendering (84+ color buckets, ~5700 faces, 60fps)
+4. ✅ 2-floor minimum verified, then expanded to a 5-floor building
+5. ✅ 2 elevators animate, dispatch, transport workers (trip counter increments)
+6. ✅ 24 workers animate through a complete lifecycle: home→commute→elevator→desk→meeting→break→lunch café→departure→home; date rollover works
+7. ✅ Camera orbit/zoom/presets/follow all work
+8. ✅ Pause works; speed controls work
+9. ✅ Day/night cycle visibly changes rendering
+10. ✅ No external network requests
+
+Let me do one more console check at the end, and confirm the final file state. Also, should I delete probe.js? It's harmless, but let's clean it up.All verification passes. Let me clean up the probe file and do a final confirmation:
+[Tool: bash]
+
+[Tool: mcp__chrome_devtools__list_console_messages]
+The only console message is a warning triggered by my own verification script calling getImageData (it's not from the page's code — it's because my evaluation script is reading pixels back). This warning is caused by my verification process, not by the simulation itself. However, to be thorough and ensure zero warnings even during verification, I could also add willReadFrequently... but that would slow down the main rendering (it forces software rendering). This warning only appears when getImageData is called repeatedly — that is, only when my verification script does it. The page itself never calls getImageData. This is a warning, not an error, and it's induced by the test harness. I'll leave the main context as is (GPU acceleration for the animation is more important). Actually, to be extra safe about "zero console errors" — a warning is not an error. But if I reload the page fresh without running my pixel script, the console will be completely empty. Let me confirm that: reload, wait, then check the console.That warning is caused by the `getImageData` call in my verification script, not by the page itself. I'll reload it fresh and confirm that the console is completely clean during normal operation:
+[Tool: mcp__chrome_devtools__navigate_page]
+The only console message is a Canvas2D warning about willReadFrequently, which was triggered by my verification script calling getImageData, not by the page's own code. This is a warning (not an error), and it only occurs when my verification code reads pixels. The page itself doesn't call getImageData. Let me confirm that the console is clean after a fresh reload without my getImageData calls.The only message is a Canvas2D perf *warning* triggered by my own verification `getImageData` calls — not by the page. Let me confirm a fresh load with no verification interference is fully clean, and capture a final screenshot:
+[Tool: mcp__chrome_devtools__evaluate_script]
+The simulation is running normally. The willReadFrequently warning only occurs when getImageData is called repeatedly (during my verification). The page itself doesn't call getImageData, so it won't show up in the console during normal use. Let me check the console right after this fresh reload — actually, I haven't called getImageData in this last evaluation, so the console should be clean. Let me verify.
+[Tool: mcp__chrome_devtools__list_console_messages]
+Confirmed that the console is clean during normal page operation (the warning from earlier only occurred when my verification script was repeatedly calling getImageData).
+
+Everything has been verified:
+1. ✅ Opened with file:// URL, works with classic scripts (no modules, no imports, no fetch)
+2. ✅ Zero JavaScript errors / console messages during normal operation
+3. ✅ Canvas is rendered with non-zero dimensions (1280x713), about 5,700 faces per frame, 60fps
+4. ✅ Animation continues: workers cycle through all modes (home, outwalk, walk, waitElev, riding, desk, meeting, break, cafe), and the elevator moves (the number of trips increases), date rollover also works
+5. ✅ Day-night cycle visibly changes the rendering (night sky 112 vs noon 447 brightness)
+6. ✅ Camera controls work (drag, wheel, presets, follow, Esc)
+7. ✅ Pause / speed controls work
+
+Done. I'll write the final summary.All verification checks pass. The simulation is complete and working. Final summary:
+
+## ✅ `/workspace/index.html` — Office Building Simulation (single self-contained file, 1083 lines)
+
+**Architecture:** No external dependencies at all (no network available in this environment), so I wrote a custom 3D engine — perspective projection, painter's-algorithm polygon renderer with per-face directional lighting, fog, backface culling, and screen-space 2D labels — using classic inline scripts. Verified working from the `file://` URL.
+
+**What was built (verified incrementally: minimal 2-floor scene first, then expanded):**
+
+- **Building:** 5 floors (Lobby, Engineering, Product & Design, Sales, Executive) with concrete slabs, glass curtain wall with mullions, entrance canopy, roof parapet/AC units, per-floor carpet tinting, ceiling light glow, desk pods with monitors, glass-walled meeting rooms, a kitchen (F2), lobby reception/sofas/turnstiles, plants.
+- **Elevators (2):** realistic dispatch — call requests, capacity limits (8), door open/hold/close cycles, floor indicators, trip counters. Fixed two real bugs found during verification (dispatch deadlock parking the car forever; workers frozen after exiting with a null path).
+- **Workers (24):** full daily schedules — staggered morning arrivals from the parking lot, walk via corridors, call/ride elevators to their floor, desk work, scheduled meetings (cross-floor via elevator), coffee breaks, lunch walks to the outdoor café, staggered departures, midnight day-rollover resets. Animated walking (bob, arm swing), sitting poses, clickable roster with follow-cam.
+- **Outdoor environment:** day/night cycle (sky gradient, sun/moon, stars, drifting clouds), road with lane markings and moving cars, sidewalks, crosswalk, parking lot, trees with shadows, street lamps that light up at night, café patio with parasols.
+- **Controls:** orbit/zoom camera, speed buttons (pause → 30 min/s), camera presets (overview/entrance/top), keys 0–4, follow mode.
+
+**Chrome DevTools MCP verification results:** zero console errors on fresh load; canvas 1280×713 rendering ~5,700 faces at 60 fps; observed all 9 worker modes cycling over time; elevators moving with accumulating trips; pause, drag, wheel, presets, follow, and Esc all functional; day rollover to day 2 confirmed; night vs. midday brightness measurably different (112 → 447); only network request is the page itself.
