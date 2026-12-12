@@ -1,0 +1,915 @@
+First, let's check the working directory and see what's available (Three.js? We need a classic script version, no fetch allowed). We have to avoid ES modules. Check whether three.js is available locally, or if we need to use something self-contained. Let's check the environment.
+[Tool: bash]
+The local three.js isn't available. Since there's no fetch or modules, can I not use CDN scripts via the internet? Classic script tags from a CDN would be fine ("no build process", classic scripts are allowed)—"don't load code via fetch()"—but loading three.js from a CDN via a script tag should be permitted. However, for file:// URLs, network is needed. That said, for verification in Chrome, network might be available. Safer would be: download three.js into the workspace as a classic script (three.min.js non-module build). Recent three.js removed the non-module build from r160 onwards, but r128 still had three.min.js. I can try fetching three.min.js with curl. Let me check the network.
+[Tool: bash]
+There's no network access (exit 6 = couldn't resolve host). So a CDN won't work. Need a self-contained 3D engine. Options: write our own minimal WebGL/Canvas 3D renderer in plain JS. This is quite feasible: simple perspective projection, painter's algorithm, boxes. A 3D simulation of an office building made of boxes and workers — can be done with a homemade canvas renderer using projection + depth sorting. This avoids network dependencies entirely.
+
+Build a custom 3D engine on top of a 2D canvas:
+- Vector math, camera with yaw/pitch/orbit
+- Draw boxes (rectangular prisms) with faces sorted by distance (painter's algorithm), per-face flat shading based on face normal and light direction
+- Scene: ground, building with floors, glass windows, desks, elevator shaft with a moving cab, workers (capsule-shaped boxes) moving via a path/state machine (working at desk, walking to elevator, riding elevator, going to break room, etc.), trees, sky gradient, clouds, outdoor environment.
+
+This is a big build. Let's plan:
+
+Engine:
+- `Camera` with position, yaw, pitch, fov. project(p) -> screen coordinates.
+- Face-based rendering: each entity builds a list of "quads" (4 points + color + optional shading factor). Sort all quads by distance from camera (average depth) and draw back to front. Good enough for boxes.
+- Backface culling by normal.
+- Per-face lighting: dot(normal, lightDir) * color.
+
+Features:
+- 2–3 floors, each with office rooms, desks, monitors, chairs.
+- Elevator: shaft, cab moves between floors, doors open/close, workers call/ride.
+- Workers: state machine: work at desk -> walk to break room/kitchen -> to restroom -> back. Occasionally use elevator to go to another floor (break room on different floor? Lobby exit to outdoor café, then back in). Keep it realistic: states: WORK, WALK_TO_DESK, GO_BREAK, ELEVATOR_USE, EXIT_BUILDING, RETURN.
+- Outdoor: ground plane with grass, roads, sidewalk, trees (trunk box + leaf sphere approximation as box or triangle), sky gradient + sun + clouds (billboarded circles), maybe also a parking lot.
+- Day/night cycle? Keep it daytime and beautiful; subtle cloud drift.
+- UI overlay: title, stats (number of workers, floor), time. Controls: drag to orbit, scroll to zoom.
+
+Keep it single file? Better: index.html + js files (classic scripts, multiple script tags is fine). The prompt says "write files" plural, so that's fine.
+
+Write everything carefully to avoid errors. Canvas 2D painter's algorithm is safe (no WebGL issues).
+
+Design details:
+
+Coordinates: y is up. Building at origin. Floors: floor 0 (ground floor, lobby/break area), floor 1 (office), floor 2 (office). Floor height 3. Building footprint 20 x 12.
+
+Renderer core:
+
+```js
+function project(p){ // world -> camera space -> screen
+  // translate by -cam.pos, rotate by yaw and pitch
+}
+```
+
+Faces: {pts: [v3 x4], color: 'rgb', shade: 1, alpha}. Compute screen coords, cull if behind near plane, skip if any point is behind. Simple approach: if any point has camera-space z <= near, skip the face (or clip; skipping is enough if we don't put the camera inside geometry… the camera might orbit inside the building. Allow cutaway view: when camera is close, hide walls? Simpler: make exterior walls semi-transparent (glass alpha ~0.35) so interiors are visible. Draw walls last? Painter's algorithm and alpha: sort quads by depth and draw; with alpha walls the interior shows through. But interior faces drawn later (closer) will cover the walls — order: draw farthest first; walls are the farthest from the camera when outside. When looking from outside: front wall (close to camera) is drawn last with alpha, interior appears through the glass. Good — that's how glass works.
+
+Backface culling: compute the signed area of the projected polygon; skip if facing away. Since we draw both sides with alpha? For opaque faces, cull backfaces; for transparent ones, don't cull? If you cull backfaces of the glass box, only front-facing faces are drawn — you see through the front glass into the room, and the back glass face gets culled. Fine.
+
+Lighting: directional light, per-face brightness based on normal.
+
+Depth sort: use centroid distance; artifacts are tolerable. To reduce artifacts, split faces into small pieces where needed (floors as many tiles? Not needed).
+
+Worker: body (box), head (box), simple walk animation (bobbing + arm swing via rotation? Rotation in a box renderer is hard — my box helper builds from axis-aligned boxes; can I make boxes with arbitrary orientation? Simpler: workers as upright boxes, walk = position change + vertical bob, arms are thin boxes offset by sin(time)). Good enough.
+
+Elevator logic: cab at floor F, state machine: IDLE at a floor, DOORS_OPEN (timer), MOVING. Workers waiting at the call button, pressing to go to target floor. Workers with destination floor walk to elevator lobby, wait, ride.
+
+Worker AI schedule: each worker cycles: work at desk (timer with random 20–60s), then choose: coffee in break room (same floor or elevator to other floor), restroom, lunch outside (exit, walk to outdoor café, return), etc.
+
+Time budget: it's a lot of code (~800–1200 lines). Let's write carefully.
+
+Structure:
+- index.html: canvas, HUD, script tags: engine.js, world.js (building/environment), actors.js (workers, elevator), main.js. Or single app.js. Go with multiple classic scripts: js/engine.js, js/environment.js, js/elevator.js, js/workers.js, js/main.js. Keep it simple.
+
+Write engine.js:
+
+```js
+'use strict';
+const Vec3 = { ... helpers }
+class Camera { pos, yaw, pitch, dist? } // orbit: target + yaw/pitch/dist
+```
+
+Orbit camera: target point, yaw, pitch, distance. Camera position = target + spherical.
+
+Projection:
+```js
+function makeProjector(cam, w, h){
+  const cp = camPos(cam);
+  const cy=Math.cos(cam.yaw), sy=Math.sin(cam.yaw);
+  const cpit=Math.cos(cam.pitch), spit=Math.sin(cam.pitch);
+  return function(p){
+    let x=p.x-cp.x, y=p.y-cp.y, z=p.z-cp.z;
+    // rotate yaw around Y axis: x' = x*cy - z*sy? Standard:
+    let x1 = x*cy + z*sy;  // define carefully
+    let z1 = -x*sy + z*cy;
+    let y1 = y*cpit - z1*spit;
+    let z2 = y*spit + z1*cpit;
+    // camera looks down -z2? Let's say view direction is -z2. Need z2>0 in front: flip sign: use z2 = -(y*spit + z1*cpit)…
+  }
+}
+```
+
+Define camera looking at target. Simpler: compute basis vectors. forward = normalize(target - pos); right = normalize(cross(forward, up)); upv = cross(right, forward). Then view coords: d = p - pos; vx = dot(d,right), vy=dot(d,upv), vz=dot(d,forward). If vz < near, skip. sx = cx + vx*f/vz, sy = cy - vy*f/vz. Clean, no rotation confusion.
+
+Per-quad drawing: compute screen points, backface check via screen signed area (with correct orientation). Winding of faces: define faces consistently CCW outward; skip if signed area <= 0. With the y-flipped screen, orientation flips — just compute cross product in world space and dot with view direction for culling: if dot(normal, p - camPos) < 0, facing camera. Robust.
+
+Per-face shading: brightness = ambient + diffuse*max(0, dot(normal, lightDir)).
+
+Face object: {pts, color:[r,g,b], alpha, noCull?}.
+
+Scene render: collect all faces into array per frame, sort by descending distance from camera to centroid, draw.
+
+Also sky: draw gradient background on canvas before faces; draw sun and clouds as 2D screen overlays (fine).
+
+Ground: big quad with grass color + road stripes as separate thin quads slightly above ground (avoid Z-fighting by offsetting y).
+
+Shadows: skip, or fake blob shadow (dark ellipse under workers) — draw as a quad on ground alpha 0.25, slightly above ground y=0.01.
+
+Text labels (floor names) — draw as screen-space text over projected centroid. Fine.
+
+Helper: box(cx,cy,cz, sx,sy,sz, color, opts) pushes 6 faces.
+
+Workers:
+
+State machine per worker:
+- States: WORKING (at desk, typing bob), WALKING (path via waypoints), TO_ELEVATOR, WAIT_ELEVATOR, IN_ELEVATOR, OUTSIDE_WALK (to cafe), etc.
+- Pathfinding: simple waypoints: desk -> corridor point -> elevator point. Waypoints defined per floor.
+
+Movement: speed ~1.2 m/s, move toward waypoint; when close, next; when done, next state.
+
+Elevator: single cab in shaft at building edge. State: idle (doors closed, waiting), opening (door animation), open timer, closing, moving (to target floor). Requests queue: workers send request (floor). Cab: when idle and there are requests: go to nearest requester, open doors, workers board (teleport into cab), doors close, move to worker's target floor, open, workers exit.
+
+Simplify: elevator serves floors 0,1,2. Workers with errand "go to floor X" walk to elevator, wait; when cab arrives at their floor and doors open, they enter; cab moves; on arrival workers exit and continue.
+
+Environment detail:
+- Lobby: reception desk, sofas, plants, floor tiles.
+- Offices: rows of desks with monitors, chairs, potted plants.
+- Break room: coffee machine, table.
+- Exterior: lawn, sidewalk, road with lane markings, trees, parked cars (colored boxes), street lamps, sky gradient, drifting clouds, sun.
+
+Interior lighting: since renderer is flat, make interior colors brighter.
+
+Interaction extras: click worker to focus? Add HUD: time, worker state counts, elevator floor. Keep it.
+
+Add day/night? Skip.
+
+Let's write the code. Careful with math errors. Write files, open with Chrome DevTools MCP, check console, screenshot, and iterate.
+
+Plan for main loop: requestAnimationFrame, dt clamped. Orbit controls: mousedown drag -> yaw/pitch; wheel -> distance. Touch optional.
+
+Face sort: painter's by centroid distance — interior desks vs floor: floor centroid is farther, fine. Glass wall vs interior: walls drawn last (closest) with alpha, fine. If camera is inside the building (dist small), artifacts tolerable.
+
+One concern: big ground quad centroid may be closer/farther incorrectly relative to building; ground extends far behind building; centroid of a 200x200 quad centered under building might come after building quads… Sort: ground quad centroid at building center, distance roughly same as building; if drawn later, will cover building. Fix: split ground into tiles (grid 8x8 of 25m tiles) — centroid-based sort will mostly work. Tile the ground into a grid for better sorting, plus roads/sidewalks as tiles? Simpler: ground tiles (grass), road as long thin quads (centroid on road, OK), etc.
+
+Even better: sort key = distance to nearest point? Stick with centroid + tiles.
+
+Worker drawing: 3 boxes (torso, head, legs?) + shadow blob. Bob during walk.
+
+Doors: elevator doors are two quads that slide — animate x offset. Door faces pushed with offset.
+
+Let me estimate elevator geometry: shaft at east end of building: x from 7..9.5, z -2..2? Building footprint x:-10..10, z:-6..6. Shaft inside on east side: x:8..9.8, z:-1.5..1.5, full height. Cab 1.6x2.6x2.4.
+
+Floors: y=0 ground (slab y=0..0.15?), floor levels: L0 floor y=0, ceiling slab y=3; L1 floor y=3; L2 floor y=6; roof slab 9. Parapet up to 9.6.
+
+Windows: exterior walls with glass alpha 0.3, plus mullion frames (thin vertical boxes). Simpler: walls = glass quad with frame grid drawn as thin quads. Might be heavy; keep mullions sparse.
+
+Desks: desk box + monitor + chair per desk.
+
+Number of workers: 10 across floors, desks on floor 1 (6) and floor 2 (6)? Break room on floor 2. Lobby on floor 0 with reception and lounge.
+
+Errand system: worker state WORKING (timer), then random: COFFEE (go to break room on some floor, drink, back), LUNCH_OUT (exit through lobby door, walk to outdoor cafe table, back), MEETING (go to another floor meeting room?), BACK_TO_DESK. Also bathroom. Path: waypoint list computed per floor: desk -> corridor -> stair? No stairs; use elevator for inter-floor. Same-floor movement: corridor waypoints.
+
+Path graph: define per-floor corridor line z=0 (corridor along x). Desk positions off corridor. Elevator lobby at x≈7. Door at lobby west wall x=-10? Exit from lobby: door in front wall z=-6? Place entrance at front wall center x=-6? Let's do: front wall z=-6, entrance x=-4..-2? Outdoor café is outside at z=-12.
+
+Waypoints: for worker on floor f going from desk (dx,dz) to target (tx,tz): path: (dx, dz->corridorZ f) along desk row, then along corridor to target x, then to target z. Corridor z = 0 (center). Desks at z = ±3.2. OK.
+
+Elevator use: from desk -> corridor -> elevator point (x=6.5, z=0) -> wait; when in cab -> ride -> exit to corridor -> to target.
+
+Implementation: worker has a queue of waypoints; states: WALK (with queue and onDone callback), etc.
+
+Cab interior: workers in cab stand at offsets.
+
+Time: HUD clock, simulate day progression? Add subtle: time display "09:42". Start at 9:00, advance time at 60x real time? OK, cosmetic.
+
+Also add worker "typing" animation: slight bobbing of torso.
+
+Alright, let's write the files.
+
+engine.js:
+
+```js
+'use strict';
+// ---------- tiny 3D engine (canvas painter's algorithm) ----------
+function v3(x,y,z){return {x:x,y:y,z:z};}
+...
+const Scene = { faces: [] };
+function pushFace(pts, color, opts={}) { faces.push({pts,color,alpha:opts.alpha??1,cull:opts.cull!==false,double:opts.double, emissive:opts.emissive}); }
+function box(cx,cy,cz,sx,sy,sz,color,opts)
+```
+
+box: cy is center? Define box(cx, baseY, cz, w,h,d) with baseY at bottom, easier. Compute 8 corners, push 6 faces with correct outward winding (so backface culling by normal works). Compute per-face normals directly, not via winding: define axis-aligned normals.
+
+Face struct: pts (4), n (normal), color, alpha, cull.
+
+Render pipeline:
+
+```js
+function render(cam, faces, w, h, ctx){
+  // sky
+  // transform & cull & shade each face
+  // sort by distance
+  // draw
+}
+```
+
+Shading: brightness = clamp(amb + diff*max(0,dot(n,L))). Also distance fog: blend toward sky color by distance for depth. Nice touch.
+
+Culling: skip if dot(n, faceCentroid - campos) >= 0 (backface). Emissive faces (monitors, screens): no lighting, full color.
+
+Project:
+
+```js
+function projectPoints(cam, pts){ ... returns array of {x,y} or null if any behind near plane }
+```
+
+Near plane 0.1.
+
+Camera orbit: target, yaw, pitch, dist. campos = target + dist*(cos pitch * sin yaw? ) definition:
+campos.x = target.x + dist*Math.cos(pitch)*Math.sin(yaw)
+campos.y = target.y + dist*Math.sin(pitch)
+campos.z = target.z + dist*Math.cos(pitch)*Math.cos(yaw)
+forward = normalize(target - campos); worldUp=(0,1,0); right = normalize(cross(forward, up)); up2 = cross(right, forward). Note: when pitch near 90 degenerate; clamp pitch to [-0.2, 1.3].
+
+Screen: sx = w/2 + vx*f/vz * scale? f = (h/2)/tan(fov/2). sx = cx + vx*f/vz; sy = cy - vy*f/vz.
+
+Sort faces by descending centroid distance (far first).
+
+Clouds: draw on screen before faces: circles. Sun glow too. Ground horizon: fill sky gradient entire canvas, then faces include ground tiles.
+
+Workers: draw function builds boxes.
+
+Elevator cab interior lighting: emissive ceiling.
+
+Write environment:
+
+```js
+function buildEnvironment(){ push ground tiles, road, sidewalk, grass details, trees, cars, building structure... }
+```
+
+Static geometry pushed every frame into scene (cheap enough: hundreds of faces). Actually to avoid rebuilding, build static faces once (array) and add dynamic each frame. Face objects static; only dynamic faces change. Sort combined array each frame. Good.
+
+Building:
+- Slabs: floor slab at y=0 (thickness .2, extends slightly beyond walls for facade look), slab at y=3, y=6, roof y=9 (thickness .25) + parapet.
+- Exterior walls: glass quads with frames: for each side, per floor: big glass quad alpha 0.28 bluish, plus horizontal frame bars at slab levels and vertical mullions every 2.5m (thin boxes alpha .9 grey). Vertical mullion boxes: cheap, ~12 per side per floor.
+- Corner columns: boxes.
+- Interior partitions: per floor, meeting rooms? Simple: low partition walls? Keep open office with desk clusters; break room on floor 2 with walls; lobby on floor 0 with reception.
+- Entrance: gap in front wall at ground: front wall is z=-6… make front (south) wall z=-6 with door gap at x -5..-3: draw glass in two segments and door frame; plus outdoor canopy.
+
+Desks: function desk(x,z,floor,rot): desk top box (1.4 x .05 x .7, y=0.72 above floor), legs? skip legs (side panels), monitor: stand + emissive screen, chair: seat + back.
+
+Break room: counter, coffee machine (black box + emissive front), table, mugs? Keep minimal.
+
+Lobby: reception desk, 2 sofas, plants (pot box + green box), floor mat.
+
+Exterior:
+- Ground tiles grass 25x25 grid -100..100, color varies slightly (deterministic pseudo-random).
+- Sidewalk ring around building: light gray tiles.
+- Road: dark strip along z=-14..-20 across x, with dashed center line (small white quads).
+- Parking: cars = 2 boxes (body + cabin) in various colors, ~4 cars.
+- Trees: trunk box + 2-3 green boxes stacked, ~10 trees.
+- Street lamps: pole + emissive lamp box.
+- Outdoor cafe table near entrance: table + 2 chairs + parasol? Parasol = flat quad? Use thin box.
+- Benches.
+
+Workers (actors.js):
+
+```js
+const WORKERS=[];
+class Worker { desk position, floor, state, timers, path queue }
+```
+
+States: 'work', 'walk' (generic with queue+callback), 'waitElevator', 'ride', 'outside'.
+
+Simplify with generic path queue and event:
+- scheduleNext(): pick errand: coffee (same floor break? break room on floor 2), bathroom (floor 1/2), meeting (other floor), lunch outside (floor 0 only? anyone via elevator to lobby), stretch.
+
+Implementation:
+worker.goTo(points, cb): sets walkPath, cb.
+Movement update: move toward current point at speed; on arrival next; on end cb.
+
+Errand flow:
+- WORKING timer t; on end, choose errand:
+  - coffee: if breakFloor != worker.floor: goTo(desk->lobby corridor->elevator), then elevatorTo(breakFloor, after: goTo coffee spot, dwell, return via elevator, return to desk, resume work)
+  - lunch (if floor 0 or via elevator): walk outside, wander to cafe, dwell 20s, back.
+- Elevator request API: elevator.call(floor, callback cb on arrival at floor).
+
+Elevator (in actors.js):
+```js
+const elevator = { y:0, floor:0, state:'idle', doorOpen:0 (0..1), queue:[], occupants:[], target... }
+```
+States: 'idle', 'doors_closing', 'open' (timer), 'moving'.
+Update: if idle and queue: pick floor = min queue? Boarding logic: at floor F with doors open for T seconds, workers whose destination is F and waiting try to board (move to cab position). Workers wanting to go to floor G send request G. Cab sequence: doors close, move to requested floor… simple: maintain `pending` list of target floors (from workers) — cab visits floors in order: current, then for each pending floor in some order (nearest first? just queue order). For boarding: worker waits at floor F; when cab at F and doors open, board workers whose destination != F (and remove F from pending once served? Standard: worker requests floor G; cab goes to worker's floor to pick up, then to G.)
+
+Simplify per worker: request = {floor: G, state: waiting}. Elevator picks up unprocessed requests: cab goes to request's origin floor (worker.floor), opens doors, boards that worker, closes, moves to G, opens, worker exits. Multiple requests can be batched: cab processes list of requests: sort by floor, pick up on the way. Keep simple sequential: process one request at a time (cab currently occupied? only one cab; sequential suffices). Plus workers who want to go somewhere: call cab. Since sequential, fine.
+
+Worker elevator flow:
+1. goTo elevator waiting spot on their floor; state 'wait', add request {floor: worker.floor, dest: G, worker}.
+2. When cab doors open at worker.floor and worker.request is that: state 'ride', teleport into cab (position updates with cab), remove request.
+3. When cab doors open at G: worker exits: goTo desk, resume.
+
+Cab update:
+- idle && requests.length: firstReq = requests[0]; if cab.floor === req.worker.floor: open doors; onOpen: board matching workers (all in req list for that floor); close; then move to dest = max of dests? Use first dest; others remain for next cycle.
+- moving: move y toward targetFloor*3 at speed 1.2 m/s; on arrival: floor=target; open doors.
+- open: timer 2.5s; on end close; workers with dest==floor exit (goTo desk); then next cycle. If new requests for same floor, reopen.
+
+Door animation: doorOpen 0..1; when 0<open<1 doors slide.
+
+Worker draw: position (x,z), yBase = floor*3 (+ inside cab), heading from movement direction for arm swing: body box 0.45x0.75x0.3 at y+0.75.. plus head 0.28 cube, legs as dark box 0.4x0.7. Bob: y += sin(t*8)*0.03 while walking. Arms: two thin boxes swinging: rotation is hard; simulate by offsetting forward/back: armL at z offset + sin*0.15. Fine.
+
+Shadow: dark ellipse quad (flat box) at y+0.01 above floor? Floor slab top y = f*3+0.2? Slab definition: floor slab top at y = f*3 + 0.2, ceiling slab y from f*3+2.8..3.0. Set floorTop(f) = f*3 + 0.2. Ground exterior y=0. Building slab: y=0..0.2 box extends past footprint? Ground floor slab 0..0.2, upper slabs (f*3-0.2 .. f*3) thickness .2, roof 8.8..9.05. floorTop(f)=f*3. Hmm, simpler: floorTop(0)=0? Then ground and lobby same level — fine, lobby slab 0..0.1, floorTop(1)=3.1? Simplify: floorTop(f) = f*3 + 0.1, slab box y=f*3-0.15..f*3+0.1? Overlaps with walls OK.
+
+Set: SLAB(f) is box y=f*3 .. f*3+0.15 (top surface f*3+0.15 = floorTop). Ceiling is next slab bottom f*3+3. Interior clear height 2.85. OK: floorTop = f*3+0.15.
+
+Exterior ground: 0. Building base slab at y=-0.05..0.15 covers footprint; entrance step.
+
+Workers on floor: y = floorTop(f) = f*3+0.15.
+
+Cab floor at y=f*3+0.15, moves between.
+
+OK. HUD: div overlay top-left with title, stats updated every ~500ms: time, elevator state/floor, workers: count working/walking/etc.
+
+Controls hint at bottom.
+
+Add camera presets? Buttons: "Overview", "Lobby", "Office", "Outside" set target/yaw/dist. Nice for verification screenshots. Add buttons in HUD (classic, no modules).
+
+Now let's write the code. Note: no ES modules, no imports, no fetch. Classic scripts with global scope.
+
+Also need file:// check via Chrome DevTools MCP.
+
+Let me write engine.js.
+
+Face count estimate: ground tiles 8x8=64 faces (+color variants), road etc. ~20. Building: slabs 4, walls: 4 sides * 3 floors glass + mullions ~ (4*3*12)=144 thin boxes*6 faces… too many? 144 boxes = 864 faces; plus interior ~ desks 12*6 boxes=… total probably 2500 faces; sorting every frame ~ fine in JS (a few ms). Reduce mullions: only corner columns + horizontal bands (4 faces per side per floor). Simpler: glass wall + frame edges: verticals at each corner + midpoints: 4-6 per side per floor → ~60 boxes = 360 faces. OK.
+
+Interior walls: break room walls 4 boxes.
+
+Total faces ~1500. Fine.
+
+Also add subtle fog and sky gradient. Day cycle: slowly animate sun position? Skip, keep sun fixed with subtle cloud drift.
+
+Let's write code.
+
+engine.js:
+
+```js
+'use strict';
+/* Tiny painter's algorithm 3D engine — classic script, no modules. */
+
+const FACES = [];          // static faces
+const DYNAMIC = [];        // rebuilt each frame
+
+function face(pts, color, o) {
+  o = o || {};
+  return {
+    pts: pts,
+    n: o.n || null,
+    color: color,           // [r,g,b]
+    alpha: (o.alpha === undefined) ? 1 : o.alpha,
+    cull: o.cull !== false,
+    emissive: !!o.emissive,
+    flat: !!o.flat
+  };
+}
+```
+
+Precompute normals? Compute normal from pts on render: cross product. If o.n is given, use it. Fine.
+
+box():
+
+```js
+function box(cx, y0, cz, w, h, d, color, o) {
+  o=o||{};
+  const x0=cx-w/2, x1=cx+w/2, z0=cz-d/2, z1=cz+d/2, y1=y0+h;
+  const P=(x,y,z)=>({x:x,y:y,z:z});
+  const push=(pts,n)=>FACES.push(face(pts,color,{n:n,alpha:o.alpha,cull:o.cull,emissive:o.emissive}));
+  // top (+y), bottom (-y), +x, -x, +z, -z
+  push([P(x0,y1,z0),P(x0,y1,z1),P(x1,y1,z1),P(x1,y1,z0)],{x:0,y:1,z:0});
+  ...
+}
+```
+
+Include bottom face too (visible from below? camera above mostly; include anyway).
+
+quad(p1..p4, n, opts) helper for glass walls etc.
+
+Render:
+
+```js
+const Camera = { tx:0, ty:4, tz:0, yaw:0.7, pitch:0.45, dist:46 };
+function updateCamera(){ ... compute campos, basis }
+function project(p){ vx,vy,vz -> screen or null }
+function renderFrame(ctx,w,h){
+  sky gradient; sun; clouds (screen space, drift with time);
+  const all = FACES.concat(DYNAMIC);
+  transform each face: cull backfaces (n·(c-cam)<0 => skip), compute centroid distance, project points (skip if any vz<0.3), shade.
+  sort descending distance; draw.
+}
+```
+
+Shading: if emissive: color as-is. Else b = amb(0.55) + 0.5*max(0,n·L); clamp to 1.15. Fog: t=clamp((dist-30)/140); blend toward sky horizon color.
+
+Sky colors: top #7ec3f0? nice: gradient from #3f87d6 top? Choose: top rgb(96,158,214)? Actually pleasant: top #5aa0e0, horizon #dfeef8. Fog target = horizon.
+
+Sun: radial glow at fixed screen position? Project sun direction: place sun by projecting a point far along light direction. Light direction L = normalize(-0.5, 0.8, -0.3)? Sun at world position cam? Project a point 500 units along L from origin. Draw glow circle if in front.
+
+Clouds: few ellipses drifting across screen with parallax by yaw? Simple: fixed screen positions with slow drift; alpha 0.8 white. Fine.
+
+Now environment.js — buildEnvironment() fills FACES.
+
+Colors:
+- grass [96,140,74] varied.
+- road [70,72,78], sidewalk [185,185,180], lane marking white.
+- building glass: [150,200,230] alpha .3; frame [90,95,105]; slab [205,205,200]; interior floor [190,180,160]? Wood floor [178,148,110].
+- desks [120,90,60] top, monitor [40,40,45] + screen emissive [130,190,250].
+- chairs [60,65,90].
+- elevator shaft walls [120,125,135], cab [200,205,215] + door [150,155,165], cab interior emissive ceiling.
+- trees trunk [105,80,55], leaves [70,120,60] variants.
+- cars: various.
+
+Building footprint: x -10..10, z -6..6. Entrance on south wall z=-6, x -6..-4? Let's do entrance gap at x∈[-6,-4]… hmm, center entrance at x=-5? Café outside at (x=-5, z=-11). Road along z -16..-21. Parking on east side.
+
+Interior layout per office floor (1,2): corridor along z=0, desks in two rows z=-3.5 and z=3.5? Room depth z -6..6; desks near windows: rows at z=±4.2? Desk faces window: row z=-4.5 facing -z, row z=4.5 facing +z. Plus middle cluster? Two rows of 4 desks each per floor x=-7,-4.5,-2,0.5… let's do x positions -7.5,-5,-2.5,0 and another cluster on right side x=3..7? Elevator is on east x 8..9.8. Desks: left cluster x=-7,-4.5,-2; right cluster x=1.5,4. Floor 1: 6 desks (3+… 5?) Let's do 4 desks per row? Keep: floor 1 has 6 desks, floor 2 has 6 desks: x=-7,-4.5,-2 in row A (z=-4.3) and row B (z=4.3): 6 desks. Workers at desks.
+
+Break room on floor 2: enclosed area x -10..-6? Corners: walls at x=-6 (z -6..-1) and z=-1 (x -10..-6)? Break room in NW corner: x∈[-9.8,-6], z∈[-5.8,-2.5]? Simplify: partition walls: wall along x=-6 from z=-5.8..-2.2 with door gap; wall along z=-2.2 from x=-9.8..-6. Interior: counter along wall, coffee machine, 2 tables. Break spot: (x=-8, z=-4) floor 2.
+
+Lobby floor 0: reception desk near entrance (x=-5, z=-2), sofas (x=2..5, z=3), plants, elevator lobby with call panel.
+
+Meeting room on floor 1: NE corner: walls forming room x∈[5,9.8], z∈[2,5.8]? Elevator shaft is z -1.5..1.5 at east. Meeting room z 2.2..5.8, x 5..9.8, wall along z=2.2 x 5..9.8 with gap at x=5.5..6.5? Door gap. Table + chairs inside. Meeting errand: workers go there.
+
+Bathroom: small on floor 1 SE? Skip bathroom; errands: coffee, meeting, lunch outside, stretch (walk to window). Good enough.
+
+Worker desks: assign desk positions.
+
+Path waypoints: corridor z=0. Desk at (dx, ±4.3): path: (dx,±2.0) then along corridor.
+
+Define helper pathFor(from, to, floor):
+Points: [ (fx, fz toward corridor: fz>0? 1.8 : -1.8)… ] Generic: p1=(fx, sign(fz)*1.6), then (tx, sign(tz)*1.6), then (tx,tz). If same z sign, skip middle? Fine.
+
+Elevator lobby point: (6.8, 0) on each floor. Waiting spot in front of doors: (7.2,0)? Shaft x 8..9.8 front face x=8; doors face -x. Waiting spot (7.4, 0).
+
+Entrance door on floor 0 south wall: gap x -6..-4, z=-6. Outside path: (-5,-6.5) -> (-5,-9) cafe (-5,-10.5)? Café at (-5, -10).
+
+Exit: worker walks from lobby to door gap, then outside.
+
+Now actors.js:
+
+```js
+function floorTop(f){return f*3+0.15;}
+```
+
+Worker class fields: x,z,y(base), floor, heading, state, timer, path[], pathCb, desk {x,z,f}, color scheme (shirt), phase (for bob), request.
+
+Update(dt):
+- state 'work': timer-=dt; bob typing; on end -> chooseErrand.
+- 'walk': move along path; arrive -> cb.
+- 'wait': stand; when boarded handled by elevator.
+- 'ride': position = cab interior slot; y follows cab.
+- 'dwell': timer (coffee/lunch); on end -> cb chain.
+
+Errand:
+```
+chooseErrand(w): r=random
+ - coffee: dest floor = 2 (break); if w.floor==2: walk to break spot, dwell 12, back to desk, work.
+   else: walk to elevator spot, request(2), state wait; onArrive(2): walk to break spot; dwell; back to elevator spot; request(0? or own floor); onArrive: walk to desk; work.
+ - meeting: floor 1 meeting room spot (6.5,4); similar elevator flow.
+ - lunch: walk to lobby, exit door, outside to cafe (-5,-9.5), dwell 25, back inside, elevator to own floor if needed, desk.
+ - stretch: walk to window point (desk.x, ±5.2), dwell 6, back.
+```
+
+Elevator object with request list; worker.requested flag; elevator handles:
+
+```js
+const Elev = {
+ y: floorTop(0), floor:0, state:'idle', door:0 (0..1), timer:0,
+ reqs: [], // {worker, origin, dest}
+ occupants: [],
+ update(dt){...}, request(w,dest){ reqs.push({worker:w,origin:w.floor,dest}); },
+}
+```
+
+Logic:
+- idle: if reqs: r=reqs[0]; if this.floor===r.origin && !moving: state='opening' (door animates 0->1), then when door==1: board: workers in reqs with origin==floor && !boarded: state 'ride', remove from reqs, occupants push, cab slot index. Then state='closing' door->0, then set target=r.dest; state='moving'. Also handle: if there are additional reqs for same origin (not used here), fine.
+- moving: move y toward floorTop(target) at 1.4 m/s; on arrival: floor=target; state='opening'.
+- opening: door+=dt*2; if door>=1: state='open', timer=2.2 (extend if occupants' dest==floor: exit: occupant state 'walk' goTo desk; remove). Also board new ones? No.
+- open: timer-=dt; if timer<=0 && no occupant exiting? Exit workers leave immediately on open; then timer -> state='closing'; door-=; when 0 -> idle. If new reqs with origin==floor during open, reset timer.
+- 'closing' handled in states list.
+
+Also allow elevator calls from idle for dest requests only… our model: reqs are per worker; process one at a time: pick first req; go to origin; board; go to dest; exit. During ride, other reqs queue. If another worker at floor during open with dest… rare, skip.
+
+Cab rendering: shaft: walls as boxes (semi?), cab: floor box, ceiling, back wall, 2 side walls, 2 door quads with slide offset = door*0.75. Cab positioned at x 8.9 center, z 0, size 1.7x2.6? Shaft interior x 8.1..9.7 (1.6 wide), z -1.3..1.3. Cab walls thin.
+
+Occupants inside cab: stand at x 8.9±0.4, z ∓0.5, face +? fine.
+
+Call button panel: small emissive box next to door on each floor.
+
+Worker draw:
+```
+drawWorker(w): y=floorTop(w.floor) (or cab y), bob.
+ body: box(w.x, y+0.55, w.z, 0.42,0.62,0.3, shirt)
+ head: box(w.x, y+1.17, w.z, 0.26,0.26,0.24, skin)
+ legs: box(w.x, y, w.z, 0.4,0.55,0.28, pants)
+ arms: 2 boxes offset in swing direction
+ shadow: dark quad on floor alpha .2 size .7
+```
+Order: legs, body, head, arms.
+
+HUD update via document.getElementById.
+
+Main.js: canvas setup, resize, input handlers, loop, buttons.
+
+Also expose window.__state for verification: {workers:WORKERS.length, elevator:..., faces: count, fps}.
+
+Edge cases: project returns null if behind — guard draw.
+
+Cloud drift: t.
+
+Time display: simTime starts 9:00, +dt*30 (30x) → hour:min.
+
+Camera presets:
+- Overview: target (0,4,0) yaw .8 pitch .42 dist 44
+- Lobby: target (-2,1.5,-1) yaw .3 pitch .25 dist 16 — inside glass; OK.
+- Office: target (-3,4.6,0) dist 18
+- Outside: target (0,3,-6) yaw Math.PI? view from front: campos z negative? yaw defined via sin/cos: campos = target + dist*(cos p sin yaw, sin p, cos p cos yaw). To look from south (negative z): need campos.z < target.z → cos yaw negative → yaw≈π. Set yaw=π*0.9, pitch .3, dist 30.
+
+Wheel zoom, drag rotate, also arrow keys? Fine.
+
+Verify painter's algorithm with glass: glass wall alpha .3 drawn after interior (nearer) → interior visible through. Interior desks drawn before glass. Good. Ground tiles: centroid-based; tiles near building under building might sort behind building quads correctly (building is higher). Tile centroid distance vs building face centroid: tile under building center distance ≈ camera distance to center — building centroid similar; if tile drawn after some building faces, tile covers them? Tile is y=0 plane, building above; screen overlap only where building projected above ground — tile drawn later would paint over lower part of building. Risk! Mitigation: give faces a sortBias: tiles bias +? Sort key = dist - bias. Tile bias = +6 (draw earlier)? Actually tiles farther? Tiles under building center: distance ~ d; building front wall closer. If tile drawn first (farther), building overpaints tile — correct. Tile centroid ≈ building center distance; front wall dist < that → wall drawn later → covers tile. Tile under building extends toward camera: nearest tile centroid might be closer than some building parts (e.g., roof back). Roof at back: distance > tile. Roof drawn after tile? Painter's: farther first. Back roof farther than tile → roof drawn first, then tile overpaints part of roof?? Tile on ground plane projects below horizon; roof above; screen overlap minimal unless camera low. Pitch .42 fine. Minor artifacts acceptable. Add slight bias to ground tiles (+3) to draw earlier. Similarly road etc.
+
+Shadow blob: bias +2 above ground? Draw shadow after ground: shadow quad bias -? Sort key dist - bias, larger bias drawn later? Let's define sortKey = dist + bias, sort descending (far first). Ground tile bias 4 (treat as farther, drawn earlier). Shadow bias -1 (slightly closer than floor, drawn after floor). Elevator doors etc. default 0.
+
+Interior floor: wood floor quad per office floor bias +1? Floor slab box is 3D; top face centroid same as others; fine.
+
+OK let's write it all. Also ensure zero console errors: careful code.
+
+DYNAMIC array rebuilt every frame: reset with DYNAMIC.length=0.
+
+Face transform: precompute n from pts if null: normal = cross(p1-p0, p2-p0) normalized (careful with winding; I define winding CCW seen from outside so cross gives outward normal — verify in box: top face pts (x0,y1,z0),(x0,y1,z1),(x1,y1,z1),(x1,y1,z0): e1=(0,0,d), e2=(w,0,d); cross(e1,e2)= (0*d - d*0? compute: e1×e2 = (e1.y*e2.z - e1.z*e2.y, e1.z*e2.x - e1.x*e2.z, e1.x*e2.y - e1.y*e2.x) = (0*d - d*0, d*w - 0*d, 0 - 0) = (0, dw, 0) → +y. Good, CCW from above is outward.
+
+Backface cull: skip if dot(n, centroid - campos) >= 0? Face visible if normal points toward camera: dot(n, campos - centroid) > 0. Cull otherwise. For alpha faces keep cull too (glass box: front faces visible, back faces culled — but looking through front glass, we see interior; back glass wall culled → see outside through back: fine/desirable).
+
+Emissive screen: no cull? Cull fine.
+
+Fog: t = clamp((dist-35)/120,0,0.65).
+
+Also draw ground haze? Skip.
+
+Let's write files.
+
+Also handle DPR for crispness: canvas width = clientWidth*dpr, ctx.setTransform(dpr,0,0,dpr,0,0). Use CSS pixels for calculations.
+
+Sort stability: fine.
+
+Now write engine.js fully.
+
+Also add keyboard: space to pause? Skip.
+
+Let me write the 4 files.
+
+Detailed geometry constants in environment.js:
+
+```js
+const B = {x0:-10,x1:10,z0:-6,z1:6};
+floors: 0,1,2. Wall height per floor 3.
+```
+
+Glass walls: for each floor f (0..2): 4 sides:
+- south wall z=-6: quad from (x0, f*3+0.15) to (x1, f*3+2.85), except entrance gap on floor 0 (split into 2 quads: x0..-6 and -4..x1). Normal (0,0,-1).
+- north z=6 normal (0,0,1); west x=-10 normal (-1,0,0); east x=10.
+Frame: horizontal bands: box around perimeter at each slab: 4 thin boxes per level (y=f*3..f*3+0.15): use slab box slightly bigger (x0-0.15..x1+0.15) — slab handles bands. Vertical mullions: box w=0.12,d=0.12,h=2.7 at each side every 2.5m.
+
+Slabs: floor 0 slab: box(0, -0.1, 0, 20.6, 0.25, 12.6, slab) top y=0.15. Upper slabs f=1,2: box(0, f*3-0.15, 0, 20.6, 0.3, 12.6). Roof: box(0, 8.85, 0, 20.6, 0.25, 12.6) top 9.1; parapet: 4 thin boxes around edge h .5. Rooftop AC unit box.
+
+Interior floor cover: wood floor quad per floor f: big quad y=f*3+0.16 inside walls, color wood, plus corridor runner? Simple: 2 quads (left/right of elevator? no). One quad per floor + lobby tile quad.
+
+Interior partitions:
+Floor 1 meeting room: walls: box(7.4, f*3+0.15, 2.2, 5.2? wall along z=2.2 x 5..9.8: box(7.4, y0, 2.2, 4.8, 2.7, 0.12) with door gap: 2 segments x5..6.2 and x7.2..9.8. Wall along x=5 z 2.2..5.8: box(5, y0, 4.0, 0.12, 2.7, 3.6). Table box(7.4,y0,4,2.2,0.75,1.1) + chairs.
+Floor 2 break room: NW corner: wall along z=-2.2 x -9.8..-6.2 with gap at x -7.4..-6.2? Door gap near x=-6.4: segments x -9.8..-7.6 and -6.8..-6? Make gap x -7.2..-6.2. Wall along x=-7.2? hmm, room x -9.8..-6.2, z -5.8..-2.2. Wall along x=-6.2 z -5.8..-2.2: box(-6.2,y0,-4,0.12,2.7,3.6). Counter along north wall: box(-8, y0, -5.4, 3, 0.9, 0.6) + coffee machine box(-8.8, y0+0.9, -5.4, .5,.6,.4 dark + emissive front) + 2 round tables? Box table (-8.5,y0,-3.4,1,0.75,1) etc.
+
+Elevator shaft: walls: box for x=8..9.8, z -1.4..1.4, per floor: side walls thin boxes: west wall with door gap (door opening 1.2 wide centered z=0): 2 segments z -1.4..-0.6 and 0.6..1.4: box(8, y0, ±1.0, 0.12, 2.85, 0.8). Side walls z=±1.4: box(8.9,y0,±1.4,1.8,2.85,0.12). East wall x=9.8: box(9.8,y0,0,0.12,2.85,2.8). Shaft color grey. Door per floor: 2 quads at x=7.94, sliding in z: left door z -0.6..0 offset door*0.55… door quad: when open, slide apart: doorL pts at z ∈ [-0.6+off, 0+? ]. Compute in dynamic: doorOpen o: left panel center z=-0.3 - o*0.55, right +0.3 + o*0.55, each width .6. Push as quads (faces on x plane, normal (-1,0,0)).
+
+Call panel: emissive small box next to door per floor (x=7.9,z=0.8).
+
+Lobby: reception: box(-4.5, y0, -1.5, 2.4, 1.05, 0.8) wood + top; sofas: 2 boxes (3.5, y0, 3.5, 2, .7, .9) and (6,? ) plants: pot box + green box (3 plants), rug quad. Entrance canopy outside: box(-5, 2.9, -7, 3.4, .15, 2) slab + door frame.
+
+Desks: floor 1 & 2: rows: deskA x in [-7.2,-4.7,-2.2] z=-4.4 facing -z (monitor at z=-4.65?) desk: top box(x, y0+0.62, z, 1.5, 0.06, 0.75), panel box(x, y0, z-0.3? keep: legs skip; add side panels box(x±0.7,y0,z,0.06,0.62,0.7). Monitor: stand box(x,y0+0.68,z∓0.25,0.08,0.25,0.08), screen box(x, y0+0.85, z-0.28, 0.55,0.35,0.04) emissive screen color; facing worker: for row z=-4.4, worker sits at z=-3.7 facing -z (toward window? monitor at far edge z=-4.7 facing worker). Chair: seat box(x, y0+0.35, zc, 0.5,0.08,0.5), back box(x,y0+0.43,zc+0.25,0.5,0.55,0.07), legs single box(x,y0,zc,0.08,0.35,0.08). Worker at desk stands/sits? Worker stands next to desk "working" (typical sim simplification: standing at desk, or sitting: put worker at chair position with legs hidden? Simpler: worker stands at desk, slightly behind chair. Fine: worker at (x, zc+0.05)? Standing at desk looks fine.
+
+Desk z: row A z=-4.4 (worker z=-3.85 facing -z), row B z=4.4 (worker z=3.85 facing +z).
+
+Meeting room floor 1: chairs around table.
+
+Exterior:
+- Grass tiles: gx from -100..100 step 25 → 8x8 tiles, vary color with hash. Skip tiles under building? Ground below building hidden anyway; fine.
+- Sidewalk: ring around building: 4 quads (strip) y=0.02: south strip x -14..14, z -9..-6.4; etc. Simple: 20x20 plaza quad y=0.01 around building? Plaza: quad (-13,-9.5)..(13, 9.5) light grey y=0.015 bias.
+- Road: quad x -60..60, z -19..-13.5 dark, y=0.02; center dashes: 12 small white quads; crosswalk near entrance: white stripes z -13.5..-9.5? Crosswalk across road at x=-5: stripes.
+- Cars: 4 parked along road z=-12.6? Parked on sidewalk edge… place at z=-12.3 facing road: body box + top box, colors.
+- Trees: positions list [(±12..), ...] 12 trees around; trunk + 3 leaf boxes.
+- Street lamps: 4 along road: pole box h4 + emissive head.
+- Cafe: table (-5? outside near entrance x=-5: table (-5.8,0,-9.6,1,0.75,1)? Chairs, parasol: pole + flat box (2.2x0.08x2.2, y 2.2) red/white? Single-color [200,80,70].
+- Benches: 2.
+
+Enough detail.
+
+HUD: top-left panel: title "Office Building Simulation", clock, elevator status, worker summary; buttons for camera presets; controls hint bottom-right.
+
+Now let me write the files. Be careful with syntax. Then test with Chrome MCP.
+
+One more: workers "interact": greeting? When two workers cross in corridor, they pause? Skip; interactions = elevator + errands suffice. Maybe add: when worker near another waiting worker, they both… skip.
+
+Writing engine.js:I'll build this in stages. Since there's no network access (no CDN available), I'll write a self-contained classic-script 3D engine (canvas painter's algorithm) — no modules, no fetch, works from `file://`.
+
+**Stage 1: Engine + minimal scene (2 floors, elevator, 1 worker), verified in Chrome.**
+[Tool: write]
+Next, the minimal scene file (scene.js) — 2 floors, elevator, 1 worker. To make sure the page works, I'll start with a minimal configuration first, then expand from there. Actually, the prompt says: create an executable index.html containing a minimal scene, verify it, then expand. First I'll write a minimal scene, verify it, then expand.
+[Tool: write]
+Wait — DYNAMIC faces use makeFace without bias; box2 pushes to DYNAMIC with n. The worker drawing uses box2 → DYNAMIC. Elevator is fine.
+
+Next, main.js and index.html (minimal configuration).
+[Tool: write]
+
+[Tool: write]
+
+[Tool: mcp__chrome_devtools__new_page]
+Is the Chrome instance running in a different location? The MCP server's filesystem might be a different one. Check list_pages and try a different path. Probably /workspace doesn't exist on the browser host. Let me check where the browser is running — cwd is /workspace and the file exists. The error is from the browser side: file not found. The browser might be running in a container that shares the filesystem? Let me check with list_pages and try file:///workspace/index.html — that's the one I already tried. The browser might be in a separate container. Let me check the browser process.
+[Tool: bash]
+The bwrap sandbox is mapping the host path /home/jeff/Code/webdev-llm-eval/runs/.../workspace to /workspace inside the sandbox. Chrome (chrome-devtools-mcp, pid 14) is probably running outside the sandbox, on the host side, and the host path for the workspace is different: /home/jeff/Code/webdev-llm-eval/runs/20261212_110620_pi_swift-qwen4-35b-a3b_simple_office_prompt_36100c56a3b9/workspace. So from the browser's perspective, the file is at that host path. Let me try file:///home/jeff/Code/webdev-llm-eval/runs/20261212_110620_pi_swift-qwen4-35b-a3b_simple_office_prompt_36100c56a3b9/workspace/index.html.The browser runs outside the sandbox with a different mount path. Let me try the host-side path:
+[Tool: mcp__chrome_devtools__new_page]
+The page loaded. Checking the console messages and screenshots.
+[Tool: mcp__chrome_devtools__list_console_messages]
+
+[Tool: mcp__chrome_devtools__take_screenshot]
+Screenshots are not supported for this model. I'll verify via script evaluation: check the canvas dimensions, that faces are being rendered, and that positions change over time.
+[Tool: mcp__chrome_devtools__evaluate_script]
+Rendering and animation are working (worker's X coordinate is moving, elevator is at 1.36 mid-motion, no console errors). Also check whether animation is progressing — workerX has changed from the starting value of -6, yes.
+
+Stage 1 verification complete. Next is expansion: full environment, workers with AI, elevator logic. Write the complete scene.js, actors.js, main.js, and updated index.html.
+
+Note: the engine's `box()` pushes to FACES (static). In the minimal scene.js I used box2 for dynamic. In the full version, workers/doors/cab should be dynamic. Keep the box2-style helper as `dynBox` that pushes to DYNAMIC.
+
+So, I'll write the full scene.js (environment + building), actors.js (workers + elevator AI), and main.js (loop, HUD, presets). This is the big job. Let's do it thoroughly and carefully.
+
+Constants:
+- floorTop(f) = f*3+0.15
+- Building: x -10..10, z -6..6, 3 floors (0 lobby, 1 office, 2 office+break room), meeting room on floor 1.
+
+Write scene.js in full. Replace the previous one.
+
+Environment elements:
+1. Ground grass tiles 8x8, range -100..100, color jitter.
+2. Plaza: quad x -14..14, z -10..10, y 0.02, bright concrete, bias 3.
+3. Road: quad x -70..70, z -20..-14, y 0.03, asphalt; white dashes at z=-17 every 6; crosswalk at x=-5: stripes crossing road z -20..-14 (white quads width 0.5 spaced 1 apart) plus connecting to plaza.
+4. Sidewalk strips: z -14..-10.5 bright? Already covered by plaza; add curb strip.
+5. Cars: 3 parked at z=-12.8 (between plaza and road): body + cabin.
+6. Trees: about 14 positions avoiding plaza/road.
+7. Streetlights: 4 along road at z=-13.5.
+8. Cafe: (-5, -10.5): table, 2 chairs, parasol.
+9. Bench: (4,-9)?
+10. Building:
+   - Base slab, floor slabs f=1,2 (y f*3-0.15 h 0.3), roof y 8.85 h 0.25, parapet 4 boxes h 0.55 thickness 0.15 at roof edges, rooftop HVAC boxes x2.
+   - Perimeter glass for f 0..2: south wall with entrance gap on floor 0 (x -6.2..-3.8): 2 quads; north, west, east full quads. Glass alpha 0.28 color [140,190,225].
+   - Mullions: vertical bars on each side every 2.5: for south z=-6: x=-10..10 step 2.5 → box(x, f*3+0.15, -6, 0.1,2.7,0.1, frame) skip at entrance gap on floor 0 (x -5). Horizontal edge beams handled by slabs.
+   - Corner pillars already there.
+   - Entrance: door frame boxes on both sides of gap + header; canopy box(-5, 2.9, -7.3, 4, 0.12, 2.6) + 2 thin support pillars; doormat quad.
+   - Elevator shaft per floor: west wall segments with door gap (z -0.6..0.6): box(8, y0, -1.05, 0.14, 2.7, 0.7) and box(8, y0, 1.05, ...); side walls box(8.9, y0, ±1.4, 1.9, 2.7, 0.14); east wall box(9.85, y0, 0, 0.14, 2.7, 2.94). Call panel: emissive box(7.9, y0+1.1, 0.85, 0.06, 0.25, 0.18).
+   - Interior wood floor quad per floor: quad inside walls y=f*3+0.16 [176,148,112] bias 0.5? Floor top face is slab top y=0.15; interior overlay quad at 0.16 for f=0? For f=0 base slab top 0.15; overlay quad for all floors at f*3+0.16, size 19.6x11.6.
+   - Ceiling lights: small emissive quads on ceiling y=f*3+2.83, 3 per floor.
+   - Desks on floors 1,2: rowA z=-4.35 x ∈ [-7.2,-4.7,-2.2], rowB z=4.35 x same → 6 per floor. Desk function:
+     Desk(x, z, facing): facing=-1 (worker on +z side). Top box(x, y0+0.62, z, 1.5, 0.06, 0.75); 2 side panels box(x±0.72, y0, z, 0.06, 0.62, 0.72); monitor stand box(x, y0+0.68, z - facing*0.28, 0.1,0.22,0.1); screen box(x, y0+0.9, z - facing*0.3, 0.6,0.4,0.05, dark, emissive screen? Make screen face worker: emissive quad at z - facing*0.27 facing +facing... simpler: emissive box slightly bigger than screen frame; frame box [45,48,55] and inner emissive box(x, y0+0.92, z-facing*0.27, 0.52,0.32,0.03) color [120,180,240]. Chair: seat box(x, y0+0.38, z+facing*0.75, 0.52,0.07,0.5), backrest box(x, y0+0.45, z+facing*0.98, 0.52,0.5,0.06), post box(x, y0, z+facing*0.75, 0.09,0.38,0.09). Keyboard skip. Plant on some desks.
+   - Floor 1 meeting room (northeast): walls: along z=2.2: segments box(5.6, y0, 2.2, 1.2, 2.7, 0.12) and box(8.6, y0, 2.2, 2.4, 2.7, 0.12) (gap x 6.2..7.4); along x=5: box(5, y0, 4, 0.12, 2.7, 3.6). Table box(7.6, y0, 4.1, 2.4, 0.72, 1.15); 4 chair boxes around. Whiteboard emissive quad on east wall? box(9.7,y0+1,4,0.05,1.2,2, [240,240,235], emissive-ish alpha? Use emissive true color [235,238,240].
+   - Floor 2 break room (northwest): room x -9.8..-6.2, z -5.8..-2.2. Walls: along z=-2.2: segments box(-9.0,y0,-2.2,1.6,2.7,0.12) [x -9.8..-8.2] and box(-6.5,y0,-2.2,0.6,2.7,0.12) [x -6.8..-6.2]; gap x -8.2..-6.8. Along x=-6.2: box(-6.2,y0,-4,0.12,2.7,3.6). Counter box(-8.6,y0,-5.3,2.4,0.95,0.65,[90,70,55]); countertop slab; coffee machine box(-9.2,y0+0.95,-5.3,0.5,0.65,0.45,[35,35,40]) + emissive front box(-9.2,y0+1.15,-5.06,0.3,0.2,0.03,[250,180,60]). Table box(-7.6,y0,-3.6,1.1,0.74,1.1) + 2 chairs. Microwave box? Skip. Fridge box(-9.4,y0,-3.2,0.7,1.8,0.7,[200,205,210]).
+   - Lobby (floor 0): reception desk box(-4.5,y0,-1.8,2.6,1.05,0.85,[120,95,70]) + top box(-4.5,y0+1.05,-1.8,2.8,0.06,1.0,[230,228,222]); sofa: box(3,y0,4.2,2.2,0.65,0.95,[70,90,140]) + backrest box(3,y0+0.65,4.6,2.2,0.5,0.15); 2nd sofa box(6.2,y0,4.2,...); coffee table box(4.6,y0,2.8,1.2,0.45,0.7); plants: pot box + leaves box at (-8,0,-4.5), (8.5? near shaft no) (0,0,5), (-1,0,-4.8)? Place 3 plants. Rug quad under coffee table. Turnstile? Skip. Wall art: emissive quad on north wall? Skip.
+
+Workers: 6 desks per floor × 2 floors = 12 desks; assign 10 workers: floor 1: 5, floor 2: 5 (one desk empty each).
+
+Worker shirt color palette: [ [190,60,60],[60,120,190],[70,150,90],[150,110,60],[120,80,160],[60,160,170], ... ] skin variations [226,186,152],[198,140,100],[240,210,180],[120,80,60]. Pants [45,50,65] variations.
+
+Worker object:
+```
+{ x,z, floor, heading(x,z dir), state:'work', timer, path:[], pathDone:null, desk, shirt, skin, pants, phase, request:null, dwellCb }
+```
+
+Functions:
+- walkTo(w, pts, cb): w.path=pts.slice(); w.pathCb=cb; w.state='walk'.
+- goToDesk(w): compute path from current position to desk spot; walkTo; state after arrival 'work', timer=random 15..40.
+
+Desk spot: (desk.x, desk.z + facing*0.75)? Worker stands at chair position: z = desk.z + facing*0.7 (facing = toward window). Facing for rowA (z=-4.35) is -1: worker z=-4.35+0.7=-3.65? Wait, facing=-1 means worker is on +z side of desk: worker z = desk.z - facing*0.7 = -4.35+0.7 = -3.65. Monitor at z - facing*0.3 = -4.05. Chair at z + facing*0.75 = -5.1?? Hmm, chair should be on worker side: chair z = desk.z - facing*0.75? Let me redefine: worker stands at wz = desk.z - facing*0.75 (same side as chair). Monitor is at desk.z + facing*0.28 (far edge). Chair at desk.z - facing*0.8. facing=-1 (row A, worker looks toward -z/window): monitor z=-4.35-0.28=-4.63 (far from worker), worker z=-4.35+0.75=-3.6, chair z=-3.55. Good.
+
+- corridorPoint(x): {x, z: 0}? Use z=±1.8 offset from desk side to avoid crossing desks? Simplest path: from desk (wx,wz): p1 = (wx, sign(wz)*1.5) → (tx, sign(tz)*1.5) → (tx,tz). If sign same, can omit middle. Implement makePath(fx,fz,tx,tz): array of points; start from current worker position, first go to (wx, sign*1.5)... worker may be inside cab (z~0) etc. No problem.
+
+Elevator lobby spot: (7.3, 0) per floor. Entrance door outside: (-5,-6.3) inside → (-5,-8.5) → cafe (-5.8,-10.2)? Cafe at (-6,-10.5). Outside path from door: (-5,-7)→(-6,-9.5)→cafe spot (-6,-9.8)? Keep cafe table at (-6.5,-10.3), worker stands at (-5.9,-10.0).
+
+Meeting spot: (7.0, 3.4) inside meeting room (floor 1), through gap x 6.2..7.4 z=2.2: path via (6.8,1.2)→(6.8,3.2).
+
+Break spot floor 2: (-7.5,-3.4) near counter; door gap x -8.2..-6.8 z=-2.2 → path via (-7.5,-1.4)→(-7.5,-3.2).
+
+Elevator request: Elev.reqs array of {worker, origin, dest}. Elevator machine as planned. Worker states: 'work','walk','wait','ride','dwell'.
+
+Worker update:
+```
+switch(state):
+ work: timer-=dt; phase+=dt*3 (small bobbing); if timer<=0 chooseErrand(w)
+ walk: move along path at speed 1.15; heading; phase+=dt*8; on path end: cb()
+ wait: stand facing doors (-x direction): heading toward (8,0).
+ ride: position = cab slot; (y handled at draw time by cabY)
+ dwell: timer-=dt; on end cb()
+```
+
+chooseErrand(w):
+```
+r = rand
+if r<0.35: coffee: if w.floor===2: walkTo(breakSpot, dwell 10 then return) else elevatorTrip(w,2, afterBreak)
+elif r<0.6 && w.floor>=1: meeting on floor 1: if floor===1 walk to meeting spot dwell 15 return; else elevatorTrip(w,1,...)
+elif r<0.8: lunch: go outside: path to lobby door (from floor: if floor>0 elevatorTrip to 0 then outside) — simplification: lunch only from floor 0; otherwise reroll to coffee. Implementation: lunch requires floor 0, otherwise fallback to coffee.
+else: stretch: walk to window (w.desk.x, sign*5.3) dwell 5 return.
+```
+
+elevatorTrip(w, dest, onArrive): walkTo(elevSpot(w.floor), then w.state='wait'; Elev.request(w,dest)); onArrive stored on request; elevator calls onArrive when worker exits at dest.
+
+After errand completes → returnToDesk(w): walkTo(deskSpot, state='work', timer reset).
+
+Lunch flow: walkTo([doorIn(-5,-5.2)? path from lobby], outside spots..., cafe spot) dwell 20 → walk back inside → if floor 0 desk done; else elevatorTrip back.
+
+Elevator implementation details:
+
+```
+var Elev = {
+  y: floorTop(0), floor: 0, state: 'idle', door: 0, timer: 0,
+  reqs: [], occ: [], target: 0
+};
+function elevatorUpdate(dt){
+  var e=Elev;
+  switch(e.state){
+    case 'idle':
+      if(e.reqs.length){ var r=e.reqs[0];
+        if(e.floor===r.origin){ e.state='opening'; }
+        else { e.target=r.origin; e.state='moving'; }
+      }
+      break;
+    case 'moving': {
+      var ty=floorTop(e.target);
+      var d=ty-e.y; var step=1.4*dt;
+      if(Math.abs(d)<=step){ e.y=ty; e.floor=e.target; e.state='opening'; e.door=0; }
+      else e.y+=Math.sign(d)*step;
+      break; }
+    case 'opening':
+      e.door+=dt*1.6; if(e.door>=1){e.door=1; e.state='open'; e.timer=2.0;
+        // board
+        var board=[];
+        for(i...) if(reqs[i].origin===e.floor && !reqs[i].boarded){ boarded }
+        Actually board on full open: workers in state 'wait' at this floor matching reqs[0]? Board all wait workers whose req origin==floor: set state 'ride', occ.push(w), remove req, boarded=true.
+      }
+      break;
+    case 'open':
+      e.timer-=dt;
+      // exit occupants whose dest==floor
+      for occ: if(o.dest===e.floor){ exit: w.state='walk'; walkTo(exitPath...); o.onArrive&&o.onArrive(); remove from occ }
+      if new reqs with origin==floor && no occupants exiting → timer=1.5? Keep simple: if(e.reqs.length && e.reqs[0].origin===e.floor) e.timer=Math.max(e.timer,1.2);
+      if(e.timer<=0){ e.state='closing'; }
+      break;
+    case 'closing':
+      e.door-=dt*1.6; if(e.door<=0){e.door=0;
+        if(e.reqs.length){ var r=e.reqs[0]; if(r.origin===e.floor){e.state='opening';} else {e.target=r.origin; e.state='moving';} }
+        else if(e.occ.length){ e.target=e.occ[0].dest; e.state='moving'; }
+        else e.state='idle';
+      }
+      break;
+  }
+}
+```
+
+Wait: boarding happens when doors fully open; exit at same time. Sequence: arrive → opening → open (board + exit) → closing → next. When cab arrives at origin floor with no occupants: board on open. When cab arrives at dest with occupants: exit on open. Board and exit can coexist; no problem.
+
+Ride: worker position follows cab: w.x=8.9±0.35, w.z=∓0.5, y=Elev.y. At draw time, if state 'ride' use Elev.y as base. Exit path: from cab (8.9,0) → (7.3,0) → corridor → target: walkTo([[7.3,0],[tx,sign*1.5],[tx,tz]]).
+
+Worker draw: base y = (state==='ride') ? Elev.y : floorTop(w.floor).
+
+Cab drawing: shaft already static; cab dynamic: floor panel box2(8.9, y, 0, 1.55, 0.08, 2.5, dark), ceiling emissive box2(8.9, y+2.3, 0, 1.55,0.08,2.5,[240,240,230] emissive), side walls, back wall (east x=9.65), west side doors: 2 dynamic quads at x=8.15: left panel z from -0.62-off to -off? Door width 0.62 each covering z -0.62..0.62. Openness o: left panel center z = -0.31 - o*0.6, right = 0.31 + o*0.6. Quad at x=8.12 plane with normal (-1,0,0)? Cab interior visible from west: door faces -x. Use makeFace with n {x:-1,0,0}, no cull? Cull with n -x: visible from west side. OK.
+
+Handrails? Skip.
+
+HUD: update every frame is cheap enough: elevator state text, clock (sim time = 9:00 + elapsed*30), worker state counts. Buttons: view presets.
+
+Add window.__sim stats for validation: number of workers, elevator state, frames rendered counter, error count? Add window.onerror counter? Keep simple: expose {workers, elevatorState, floor, facesVisible?}.
+
+Edge cases: painter's algorithm with cab inside shaft and glass — no problem.
+
+Worker-worker collision avoidance: skip (they may pass through each other; acceptable).
+
+Now write files. scene.js full rewrite, actors.js new, main.js rewrite, index.html update (add hud stats + script tag + buttons).
+
+Note: engine.js box() pushes to FACES — static use only. For dynamic, provide dynBox in actors.js (similar to box2).
+
+Grass tile color jitter: deterministic: hash = (i*73856093 ^ j*19349663)%... use simple sin hash.
+
+Tree list: positions: [(-16,-4),(-16,4),(-14,-9)? avoid plaza x±14 z±10: plaza is x -14..14, z -10..10. Trees outside: (-18,-6),(-18,3),(-16,9),(16,-6),(18,4),(15,9),(-9,14),(0,15),(9,14),(-20,-16)? Road is z -20..-14, avoid: trees at z<-20? Add (-12,-24),(0,-24),(12,-24) behind road, plus (-22,0),(22,-2). About 14.
+
+Streetlights: (-12,-13.2),(0,-13.2),(12,-13.2),(-5? crosswalk) 3 suffice.
+
+Cars: (-10,-12.6,[180,60,50]),(2,-12.6,[60,90,160]),(9,-12.6,[200,200,205]) facing road (long axis x). Body box(cx,0.15,cz,3.6? wait orientation: parked parallel to road → long axis x: w=3.8? Cars: body box(cx,0.2,cz,1.8,0.55,4.2)? Facing road means car nose points -z... parallel parking: long side along x: w=4.2? Cars parked at curb facing building? Parallel: length along x: box(cx, 0.18, cz, 4.2, 0.5, 1.8) body; cabin box(cx-0.2, 0.68, cz, 2.2, 0.45, 1.6). Wheels skip (dark box underneath? skip).
+
+Bench: (5,-9.3) facing building: seat box + backrest.
+
+Flower beds near entrance: 2 small green boxes with flowers? Skip flowers.
+
+Entrance mat: quad (-6.2..-3.8, -7.2..-6.2) dark gray y 0.03.
+
+Ceiling light quads: per floor f: 4 emissive quads at y=f*3+2.82: positions (±5, ±3)? Size 1.6x0.8. For floor 0 y=2.82? Ceiling is slab bottom of f=1 slab: y=3-0.15=2.85. Lights at 2.84. Floors 1,2: 5.84. Emissive [255,250,230] alpha 1. These add nice interior glow. bias 0.
+
+Whiteboard emissive on floor 1 meeting room east wall x=9.7? East glass is at x=10; place board on shaft side wall? Put on x=5 wall? Board box(5.12,y0+1.0,4,0.06,1.3,2.2,[245,245,240],emissive).
+
+OK, writing now. Also lobby floor: tile color instead of wood: overlay quad for floor 0 [200,198,192], floors 1-2 wood [176,148,112].
+
+Rug: quad (3.4..6.6? around coffee table (4.6,2.8)): quad 3.4..5.8 x, 1.9..3.7 z, color [120,130,160], y 0.17.
+
+Plants: pot box(x,0.15,z,0.5,0.45,0.5,[150,90,60]); leaves box(x,0.6,z,0.7,0.9,0.7,[70,130,70]) + smaller top. Positions: (-8.5,-4.5)? That's inside lobby west; (-1.5,-4.9),(8,-4.5)? Shaft is x8..9.8 z±1.4, so (8,-4.5) is fine. 3 plants: (-8.6,-4.6),(0.5,5.2),(-8.6,4.6)? Lobby north has sofa at z 4.2 x3..7; plant at (-8.6,4.6) OK.
+
+Reception chair? Skip.
+
+Writing scene.js:Stage 1 verification complete: zero console errors, canvas is 1280×713, worker and elevator positions are progressing (animation is running). From here, expanding into a full simulation:
+[Tool: write]
+Next up is actors.js: workers + elevator AI + dynamic rendering.Now the actors (workers with realistic office errands + elevator dispatch):
+[Tool: write]
+Note: The worker's exit path only goes to ELEV_SPOT, and onArrive (e.g., walking to the break spot) gets called — good, onArrive handles the continuation of the walk. In the case of going downstairs for lunch: onArrive = function(){ goToDesk(w) }? No wait — the lunch errand: an elevatorTrip from an upper floor to floor 0? Lunch is only chosen on floor 0. OK.
+
+Wait, there's an issue with the boarding flow: the worker requests with dest; boarding happens when the cab arrives at the origin floor. Then in 'open' at origin, drop-off check: o.dest === e.floor — the dest could coincidentally match the origin floor (e.g., worker on floor 2 requests coffee on floor 2? No, coffee on the same floor doesn't use the elevator. dest 2 from floor 1? That's the floor-2 break — origin 1, dest 2, no problem). The worker rides to dest; on arrival, exits with onArrive callback. Good.
+
+Also `w.state='walk'; w.path=pts; w.pathCb=o.onArrive` — onArrive chains into another walkTo (e.g., walking to the break spot). Good.
+
+Edge case: during 'open' at origin, if the dest equals the origin floor... e.g., a floor-1 worker requesting a floor-1 meeting? The meeting errand is only chosen when floor!==1... actually `r<0.58 && w.floor>=1` and if floor===1, walks directly. Coffee: floor===2 walks directly. So dest never equals origin. Good.
+
+Next, main.js: HUD update, presets, loop. And additions to index.html: stats span, buttons.
+[Tool: write]
+
+[Tool: write]
+There's leftover debris in scene.js: an unused function `desk(x,z,facing)` that references floorTop(1) — harmless, but let's delete it to keep things clean. Also, the lunch route: a worker on the 0th floor walks from their desk… since the 0th floor has no desk, lunch is only chosen when floor===0 — but workers only exist on floors 1 and 2! DESKS starts from f=1. Therefore `r<0.78 && w.floor===0` will never trigger → lunch never happens. Fix: either make lunch possible on any floor via the elevator to the 0th floor, or change the condition to floor>=1 and use elevatorTrip to the 0th floor. Let's update chooseErrand: lunch: if w.floor===0, walk directly; otherwise elevatorTrip(w, 0, function(){ walk outside; dwell; return via goToDesk }).
+
+Also, in the lunch branch of chooseErrand, the route from the desk starts at {x:w.x, z:±1.6} and then proceeds to (-5,-2.5) — no problem on the 0th floor.
+
+Update the lunch branch.Fixing two issues: dead helper in scene.js, and lunch errand never triggers (workers only exist on floors 1–2, so it must route via elevator to the lobby):
+[Tool: edit]
+
+[Tool: edit]
+Also, the exit path when leaving the elevator only proceeds to ELEV_SPOT, and then onArrive executes goToDesk — goToDesk handles the corridor route from (7.3, 0). No problem.
+
+One thing to check: in the 'open' state, workers who exit are set to w.path=[{ELEV_SPOT,0}] and pathCb=onArrive. But the worker's state is 'walk' — in updateWorker, when the path is exhausted, cb is called. Good.
+
+Also, `w.outside` is used in goToDesk to re-enter the building. When a worker exits via elevatorTrip... the outside flag is set to true at the cafe; on return, the elevatorTrip from the outside? No — the return flow is: dwellCb → elevatorTrip(w, w.floor, ...) → walkTo(floorPath(w.x,w.z,...)) — but the worker is outside at (-5.7,-10.1); floorPath generates corridor points on the assumption of being inside. The path is: from the current position (outside), the first point is (w.x, ±1.6) = (-5.7,-1.6)?? This walks straight through the south wall! We need to re-enter through the entrance: the points are (-5,-7.6), (-5,-5.4), (-5,-2.5), then corridor. Fix the lunch return: first walk inside, then elevatorTrip. In goOutside's dwellCb: if floor!==0: first walkTo([{x:-5,z:-7.6},{x:-5,z:-5.4},{x:-5,z:-2.5},{x:-5,z:0? ...}]) and then elevatorTrip. Let's patch it: define enterThen = function(){ elevatorTrip(w, w.floor, function(){ goToDesk(w); }); }; walkTo(w, [{x:-5,z:-8.6},{x:-5,z:-5.4},{x:-5,z:-2.5}], enterThen). And set w.outside=false.Another fix — the return path from the café must re-enter through the front door before calling the elevator (otherwise the worker will end up walking through the south wall):
+[Tool: edit]
+Also, the elevator exit path for workers exiting at floor 0: onArrive = goOutside walks from ELEV_SPOT... goOutside's walkTo starts from {x: w.x, z:±1.6} — w is at (7.3, 0), |z|=0 is not greater than 1.8, so the first point is (-5,-2.5). Walking from (7.3,0) to (-5,-2.5) — does it pass through the reception desk at (-4.5,-1.8)? The straight line from (7.3,0) to (-5,-2.5) passes near the reception... roughly along z≈-1.2 at x=-4.5. The reception is at z -2.2..-1.4. Close but probably fine; visually the worker might slightly clip through the edge of the desk. Acceptable.
+
+Now, reload the page and verify.
+[Tool: mcp__chrome_devtools__navigate_page]
+Note: the file:// URL on the browser host — my sandbox's /workspace is bind-mounted to the host path, so edits are reflected. Good.
+
+Wait a few seconds, then check the console and __sim.
+[Tool: bash]
+
+[Tool: mcp__chrome_devtools__list_console_messages]
+
+[Tool: mcp__chrome_devtools__evaluate_script]
+Working: 583 frames, 10 workers, one is walking, no console errors. 2681 faces. Next, run for a longer time to confirm that elevator dispatch and various states occur, and take screenshots (screenshots aren't visible to me, but I can verify pixel content via evaluate). Also, verify that the canvas isn't blank and that rendering changes over time.
+
+Let's wait about 20 seconds and check the state again — I expect the elevator to be active and workers to be in walk/dwell/wait states.Clean run. Letting the simulation evolve for ~25s to verify elevator dispatch and errand variety:
+[Tool: bash]
+
+[Tool: mcp__chrome_devtools__evaluate_script]
+Everything is working properly: elevator is open on the 1st floor with 2 passengers, workers are in diverse states, HUD is updating, canvas has diverse colors (sky blue, glass, etc.). No console errors.
+
+Let me run a bit longer to confirm there are no stalls (e.g., workers getting stuck in 'wait' with no requests, or the elevator getting stuck). I'll also check the screenshot rendering — I can't view images, but pixel sampling is sufficient. Should I verify that the worker positions have changed and that they're moving in and out of the building? Let me sample again after 20 seconds and confirm that states are changing and there are no errors. Also, I'll verify that the elevator is being used frequently, and that no worker has gotten stuck in the 'wait' state for a long time.
+[Tool: bash]
+
+[Tool: mcp__chrome_devtools__evaluate_script]
+
+[Tool: mcp__chrome_devtools__list_console_messages]
+The only console message is a warning from my own getImageData verification call (not a page error) — this is caused by the verification script, not by the app. The simulation is healthy: workers are at the break room (-7.6,-4.4), at the café (-5.7,-10.1), at the window (z 5.3), walking in the corridor, and the elevator is idle.
+
+Everything is working. One minor improvement point: the elevator has been idle on floor 1 for a while — no problem.
+
+Should I quickly test the view presets? Click the "Office floor" button and confirm no errors occur and the camera moves. Also, confirm that the rendering is not blank in the office view. Finally, do a quick check via button click + state confirmation. The button has a pointer-events issue: #hud has pointer-events: none set — no wait, I removed that in the new CSS (the old minimal version had pointer-events:none; the new one doesn't). The button should work. Let me click and verify.The simulation is running normally — workers are in the break room, café, and by the window, and the elevator is idle. The only message in the console is a warning from my own `getImageData` verification probe (not from the app). Final check: camera preset button and rendering in the indoor view:
+[Tool: mcp__chrome_devtools__take_snapshot]
+The elevator is active again (1 person riding, door closing). Click "Office floor" and check the canvas pixels and the camera.
+[Tool: mcp__chrome_devtools__click]
+The elevator is active again (1 person riding, doors closing). Clicked the office floor preset. Checking whether the camera has moved and the canvas is still rendering (sampling pixels), and checking for console errors after the click.
+[Tool: mcp__chrome_devtools__evaluate_script]
+Camera preset is working (target moved to office floor). The sample shows a uniform [169,177,178] at three points — suspicious: could be glass/fog, or the view might be filled with a single color. ty=4.4, dist=17, yaw 0.6 — camera is looking at the 2nd-floor office through the glass. The uniform color might be a glass wall filling the view (blended with fog). Let me take a screenshot… can't view it. Better approach: sample more points and count the number of distinct colors to confirm it's not blank.
+[Tool: mcp__chrome_devtools__evaluate_script]
+69 distinct colors (bucketed) across the entire frame — the office view is being rendered with rich content, not blank.
+
+Final check: console errors after all operations, and confirming that the file is the final version on disk. Also, re-checking the file listing. Everything verified:
+
+1. ✅ Page opened via file:// URL
+2. ✅ Zero JS errors (only a willReadFrequently warning from my own probe)
+3. ✅ Multi-floor building, indoor/outdoor, non-zero canvas, rendering with rich colors
+4. ✅ Workers and elevator animating/interacting over time (states transitioning: work/walk/dwell/wait/ride, elevator moving with passengers)
+
+Done. Wrapping up.All verified. Final state of the project:
+[Tool: bash]
+Done. The simulation is complete and verified in Chrome via DevTools MCP.
+
+## What was built
+
+**Files** (all classic scripts, no modules/imports/fetch — runs from `file://`):
+- `index.html` — page, HUD, canvas
+- `js/engine.js` — self-contained painter's-algorithm 3D engine (orbit camera, backface culling, directional lighting, distance fog, sky/sun/clouds)
+- `js/scene.js` — building & environment geometry
+- `js/actors.js` — worker AI state machines + elevator dispatcher
+- `js/main.js` — loop, input, HUD, camera presets
+
+**Environment:** 3-floor glass office building (lobby, two office floors) with mullioned facades, corner columns, roof parapet/HVAC; lobby with reception, sofas, rug, plants; 12 desks with monitors/keyboards/chairs; conference room with whiteboard; break room with coffee machine, fridge, tables; outdoor plaza, road with lane dashes and crosswalk, parked cars, trees, street lamps, benches, and a parasol café.
+
+**Realistic office dynamics:**
+- 10 workers cycle through states: working at desks → errands (coffee in the floor-2 break room, conference-room meetings, window stretches, lunch walks out the front door to the café) → back to desks, with walk/dwell timers, arm-swing gait, and bobbing.
+- Elevator with full dispatch logic: call requests, travel, sliding doors with open timers, boarding/riders/drop-offs, multi-stop queuing; workers walk to the lobby, wait, ride, and exit to their destination.
+
+## Verification results (Chrome DevTools MCP)
+- Opened `file:///…/workspace/index.html` — minimal stage confirmed first (2 floors, moving elevator, moving worker), then expanded.
+- **Zero console errors** across the whole session (the single warning was from my own `getImageData` verification probe, not the app).
+- Canvas 1280×713, ~2,680 faces/frame, 69 distinct color buckets in the office view (rich render, not blank).
+- Over ~60s of animation: 5,600+ frames, workers observed in work/walk/dwell/wait/ride states at desks, break room, café, corridor, and inside the cab; elevator observed moving, opening (doors 100%), carrying riders, and closing — no freezes or exceptions.
