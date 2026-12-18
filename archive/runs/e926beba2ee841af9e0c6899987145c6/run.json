@@ -1,0 +1,164 @@
+{
+  "agent": "opencode",
+  "benchmark": {
+    "load_state": "unknown"
+  },
+  "context_length": 65536,
+  "duration_s": 399.985,
+  "finished_at": "2026-12-04T05:13:36+00:00",
+  "has_index": true,
+  "id": "e926beba2ee841af9e0c6899987145c6",
+  "memory": {
+    "status": "unavailable"
+  },
+  "model": "gpt-oss-120b",
+  "model_family": null,
+  "model_variant": null,
+  "prompt_file": "simple_office_prompt.md",
+  "prompt_sha256": "3699794c8fd8a634e0fff236cb02e894ac3c3f96838acf6e8a0eef8938211ae9",
+  "provider": "lm-studio",
+  "quantization": "MXFP4",
+  "schema_version": 1,
+  "started_at": "2026-12-04T05:06:56+00:00",
+  "status": "done",
+  "stop_reason": null,
+  "telemetry": {
+    "total_input_tokens": 158003,
+    "total_output_tokens": 4464,
+    "turn_history": [
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 13.54,
+        "ok": true,
+        "output_tokens": 2282,
+        "pp_elapsed_s": 34.962,
+        "pp_tok_per_s": 321.76,
+        "prompt_tokens": 10527,
+        "turn": 1
+      },
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 14.08,
+        "ok": true,
+        "output_tokens": 133,
+        "pp_elapsed_s": 8.462,
+        "pp_tok_per_s": 285.16,
+        "prompt_tokens": 12539,
+        "turn": 2
+      },
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 13.59,
+        "ok": true,
+        "output_tokens": 395,
+        "pp_elapsed_s": 1.694,
+        "pp_tok_per_s": 7511.83,
+        "prompt_tokens": 12725,
+        "turn": 3
+      },
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 14.73,
+        "ok": true,
+        "output_tokens": 51,
+        "pp_elapsed_s": 1.548,
+        "pp_tok_per_s": 8344.72,
+        "prompt_tokens": 12919,
+        "turn": 4
+      },
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 13.64,
+        "ok": true,
+        "output_tokens": 376,
+        "pp_elapsed_s": 1.342,
+        "pp_tok_per_s": 9744.64,
+        "prompt_tokens": 13079,
+        "turn": 5
+      },
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 13.73,
+        "ok": true,
+        "output_tokens": 233,
+        "pp_elapsed_s": 1.608,
+        "pp_tok_per_s": 8256.21,
+        "prompt_tokens": 13273,
+        "turn": 6
+      },
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 15.02,
+        "ok": true,
+        "output_tokens": 42,
+        "pp_elapsed_s": 1.577,
+        "pp_tok_per_s": 8537.23,
+        "prompt_tokens": 13464,
+        "turn": 7
+      },
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 13.45,
+        "ok": true,
+        "output_tokens": 521,
+        "pp_elapsed_s": 1.338,
+        "pp_tok_per_s": 10184.24,
+        "prompt_tokens": 13624,
+        "turn": 8
+      },
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 13.76,
+        "ok": true,
+        "output_tokens": 126,
+        "pp_elapsed_s": 1.563,
+        "pp_tok_per_s": 8843.7,
+        "prompt_tokens": 13819,
+        "turn": 9
+      },
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 14.8,
+        "ok": true,
+        "output_tokens": 39,
+        "pp_elapsed_s": 1.223,
+        "pp_tok_per_s": 11401.76,
+        "prompt_tokens": 13947,
+        "turn": 10
+      },
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 14.12,
+        "ok": true,
+        "output_tokens": 54,
+        "pp_elapsed_s": 0.942,
+        "pp_tok_per_s": 14862.86,
+        "prompt_tokens": 13998,
+        "turn": 11
+      },
+      {
+        "complete": true,
+        "end_reason": "response_complete",
+        "gen_tok_per_s": 13.25,
+        "ok": true,
+        "output_tokens": 212,
+        "pp_elapsed_s": 2.12,
+        "pp_tok_per_s": 6645.65,
+        "prompt_tokens": 14089,
+        "turn": 12
+      }
+    ],
+    "turns": 12
+  }
+}

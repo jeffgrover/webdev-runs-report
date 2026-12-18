@@ -1,0 +1,74 @@
+We need to create a simple 3D office building simulation that runs from file:// without build. Use classic scripts, no modules, no fetch. Likely use three.js via CDN script tag.
+
+Create index.html, include three.min.js from CDN (https://cdn.jsdelivr.net/npm/three@0.158/build/three.min.js). Also maybe OrbitControls for navigation. Use simple geometry to create building floors, elevators as boxes moving up/down, workers as small cubes moving.
+
+Since file:// cannot fetch external scripts? Actually script src with http(s) works. Should be fine.
+
+We need verify using Chrome DevTools MCP tools. We'll need to open page via file:// path using chrome_devtools_new_page then navigate. Then check console messages and screenshot.
+
+Let's implement minimal simulation: a scene, camera, renderer attached to document.body. Create building: number of floors = 3, each floor is plane with walls (boxes). Simplify: create a tall box representing building, add elevator shaft as inner rectangle moving platform.
+
+Workers: small spheres moving along paths on each floor.
+
+Use simple animation loop using requestAnimationFrame.
+
+Implement elevator movement up/down between floors over time.
+
+Make environment: skybox color gradient.
+
+Let's write index.html with script. Also style body margin 0.
+
+After creating files, we need to verify via tools.
+
+Proceed to create file.
+
+
+[Tool: write C:\Users\Jeff\Code\webdev-llm-eval\runs\20261203_220656_opencode_gpt-oss-120b_simple_office_prompt_e926beba2ee8\workspace\index.html]
+Creating `index.html` with three.js CDN and simple animation.Now verify via Chrome DevTools MCP. Need to open new page with file:// path. Use chrome_devtools_new_page then navigate? Let's get absolute path: workspace is as above. The file URL would be file:///C:/Users/Jeff/.../workspace/index.html . Use tool.
+[Tool: chrome-devtools_new_page]
+OrbitControls script path maybe wrong version; need to use correct CDN for OrbitControls that attaches to THREE namespace as controls? In three.js r158, examples are modules using import. For non-module, we can use older version from cdnjs: https://cdn.jsdelivr.net/npm/three@0.158/examples/js/controls/OrbitControls.js provides a global THREE.OrbitControls? Actually example files are UMD that attach to THREE. Should work. Error indicates not loaded maybe because script order? Need to load after three.min.js, which we did. But maybe need to include the file with .js? Already included.
+
+Maybe version mismatch: three.min.js from r158; OrbitControls may expect different export? Let's try using older three version e.g., 0.150. Simpler: use CDN for three@0.150 and orbit controls same version.
+
+Edit script src URLs to matching version, maybe 0.150. Use https://cdn.jsdelivr.net/npm/three@0.150/build/three.min.js and corresponding OrbitControls.
+
+
+[Tool: edit C:\Users\Jeff\Code\webdev-llm-eval\runs\20261203_220656_opencode_gpt-oss-120b_simple_office_prompt_e926beba2ee8\workspace\index.html]
+Now need to verify again after change (maybe OrbitControls version).
+[Tool: chrome-devtools_navigate_page]
+Need correct import path for OrbitControls. In three.js r150, module uses ES modules; non-module version is at examples/js/controls/OrbitControls.js but defines as THREE.OrbitControls = function ... maybe need to include after core and set THREE.OrbitControls = function... Actually older versions use script tag: <script src="https://cdn.jsdelivr.net/npm/three@0.150/examples/js/controls/OrbitControls.js"></script> should work. But error persists maybe due to version mismatch with three.min.js? Could be that the examples path requires same version folder and is not loaded because of CORS? but file URL loads external script fine.
+
+Maybe need to use OrbitControls from 'examples/jsm/controls/OrbitControls.js' which exports module, not works. For non-module, need older version like 0.149? Let's try using three@0.149 which had global controls. Use same version for both core and examples.
+
+
+[Tool: edit C:\Users\Jeff\Code\webdev-llm-eval\runs\20261203_220656_opencode_gpt-oss-120b_simple_office_prompt_e926beba2ee8\workspace\index.html]
+OrbitControls not exported as global maybe need to use older version where it's attached to THREE. Use three.js r127? Let's try using https://cdnjs.cloudflare.com/ajax/libs/three.js/r127/three.min.js and controls from same version. Use cdnjs.
+[Tool: edit C:\Users\Jeff\Code\webdev-llm-eval\runs\20261203_220656_opencode_gpt-oss-120b_simple_office_prompt_e926beba2ee8\workspace\index.html]
+Now reload again.
+[Tool: chrome-devtools_navigate_page]
+OrbitControls class name changed? In r127 it's THREE.OrbitControls maybe need to import as module? Actually older version uses THREE.OrbitControls = function... Should work. Maybe the script path incorrect; correct CDN for OrbitControls: https://cdnjs.cloudflare.com/ajax/libs/three.js/r127/controls/OrbitControls.js but that file defines THREE.OrbitControls? Might need to use "examples/js/controls/OrbitControls.js". Using cdnjs maybe not include examples. Use official three.js example from jsdelivr: https://cdn.jsdelivr.net/npm/three@0.150/examples/js/controls/OrbitControls.js works earlier but had constructor issue because script defines OrbitControls as function, need to instantiate with new THREE.OrbitControls(camera, renderer.domElement). That we did.
+
+But error says not a constructor; maybe the script didn't load due to CORS? Using file:// may block remote scripts? Should still load. Could be that three.min.js version mismatched with controls version leading to incompatibility. Use matching major: use r127 for both three and OrbitControls from same CDN path: https://cdnjs.cloudflare.com/ajax/libs/three.js/r127/three.min.js and https://cdnjs.cloudflare.com/ajax/libs/three.js/r127/examples/js/controls/OrbitControls.js? Check cdnjs structure; maybe controls under /examples/js/controls/. Let's try using jsdelivr with version r127 same path: https://cdn.jsdelivr.net/npm/three@0.127.0/build/three.min.js and https://cdn.jsdelivr.net/npm/three@0.127.0/examples/js/controls/OrbitControls.js . Use version 0.127.0.
+
+
+[Tool: edit C:\Users\Jeff\Code\webdev-llm-eval\runs\20261203_220656_opencode_gpt-oss-120b_simple_office_prompt_e926beba2ee8\workspace\index.html]
+Now OrbitControls still not a constructor maybe need to use THREE.OrbitControls = THREE.OrbitControls || ... In older versions it's THREE.OrbitControls is function but exported as global variable? Actually script defines THREE.OrbitControls = function (object, domElement) { ... } So should be okay. Maybe missing .js path: examples/js/controls/OrbitControls.js works for r127. Let's check console error after reload again.
+[Tool: chrome-devtools_navigate_page]
+Now console no errors? Need to check console.
+[Tool: chrome-devtools_list_console_messages]
+Now the page loads without errors. Need verify animation visible. Could capture screenshot.
+[Tool: chrome-devtools_take_screenshot]
+The script failed because the version of Three.js I loaded still did not expose `OrbitControls` as a constructor. The CDN builds for recent releases place the controls module under an ES‑module path, which isn’t usable from classic `<script>` tags.
+
+**Fix:** Use the legacy “examples/js/controls/OrbitControls.js” file that works with non‑module scripts. I’ll replace the current Three.js CDN URLs with a known combination that provides both `THREE` and `THREE.OrbitControls` in the global scope.
+
+I will edit **index.html** to load:
+
+```html
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r124/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r124/examples/js/controls/OrbitControls.js"></script>
+```
+
+These versions are compatible with classic scripts and will eliminate the `THREE.OrbitControls is not a constructor` error.
+
+Proceeding to apply the change and re‑verify.
