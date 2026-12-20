@@ -16,20 +16,62 @@
       "parameter_source": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
       "quantization": "IQ4_NL"
     },
-    "swift-1.5-27b": {
-      "model_family": "Qwen3.8",
-      "model_variant": "Swift 1.5",
-      "parameter_count": 27000000000,
-      "parameter_source": "https://huggingface.co/ukisai/Swift-1.5-Qwen3.8-27B-GGUF"
-    }
-  },
-  "lm-studio": {
     "qwen4-35b-a3b": {
       "active_parameter_count": 3000000000,
       "model_family": "Qwen4",
       "model_variant": "35B A3B",
       "parameter_count": 35000000000,
       "parameter_source": "https://huggingface.co/Qwen/Qwen4-35B-A3B"
+    },
+    "swift-1.5-27b": {
+      "model_family": "Qwen3.8",
+      "model_variant": "Swift 1.5",
+      "parameter_count": 27000000000,
+      "parameter_source": "https://huggingface.co/ukisai/Swift-1.5-Qwen3.8-27B-GGUF"
+    },
+    "swift-qwen4-35b-a3b": {
+      "active_parameter_count": 3000000000,
+      "model_family": "Qwen4",
+      "model_variant": "Swift 35B A3B",
+      "parameter_count": 35000000000,
+      "parameter_source": "https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B"
+    }
+  },
+  "lm-studio": {
+    "gpt-oss-120b": {
+      "active_parameter_count": 5100000000,
+      "model_family": "gpt-oss",
+      "model_variant": "120B",
+      "parameter_count": 117000000000,
+      "parameter_source": "https://huggingface.co/openai/gpt-oss-120b"
+    },
+    "mistralai/mistral-5-nano-preview": {
+      "active_parameter_count": 6700000000,
+      "model_family": "Mistral 5 Nano",
+      "model_variant": "95B A7B Preview",
+      "parameter_count": 95200000000,
+      "parameter_source": "https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview"
+    },
+    "qwen/qwen4-35b-a3b": {
+      "active_parameter_count": 3000000000,
+      "model_family": "Qwen4",
+      "model_variant": "35B A3B",
+      "parameter_count": 35000000000,
+      "parameter_source": "https://huggingface.co/Qwen/Qwen4-35B-A3B"
+    },
+    "qwen4-35b-a3b": {
+      "active_parameter_count": 3000000000,
+      "model_family": "Qwen4",
+      "model_variant": "35B A3B",
+      "parameter_count": 35000000000,
+      "parameter_source": "https://huggingface.co/Qwen/Qwen4-35B-A3B"
+    },
+    "swift-qwen4-35b-a3b": {
+      "active_parameter_count": 3000000000,
+      "model_family": "Qwen4",
+      "model_variant": "Swift 35B A3B",
+      "parameter_count": 35000000000,
+      "parameter_source": "https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B"
     }
   },
   "omlx": {
@@ -50,6 +92,7 @@
       "quantization": "Q4"
     },
     "gemma-4-26B-A4B-it-QAT-MLX-4bit": {
+      "active_parameter_count": 4000000000,
       "model_family": "Gemma 4",
       "model_variant": "26B A4B IT QAT",
       "parameter_count": 26000000000,
