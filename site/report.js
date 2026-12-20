@@ -405,6 +405,109 @@ function localPreviewFrame(run) {
   return frame;
 }
 
+function deleteRunSection(run) {
+  const container = element("details", "delete-run");
+  container.append(element("summary", "", "Remove run from report"));
+  const form = element("div", "delete-run-form");
+  form.append(element(
+    "p",
+    "caption",
+    "Removes this run and its reviews from the pending report archive. Push the report from the evaluator to publish the removal.",
+  ));
+  const hasLocal = Array.isArray(window.reportLocalRunIds) && window.reportLocalRunIds.includes(run.id);
+  let deleteLocalInput = null;
+  if (hasLocal) {
+    const label = element("label", "delete-checkbox");
+    deleteLocalInput = element("input");
+    deleteLocalInput.type = "checkbox";
+    deleteLocalInput.checked = true;
+    label.append(deleteLocalInput, "Also delete local source folder in runs/ (prevents re-import on next sync)");
+    form.append(label);
+  } else {
+    form.append(element("p", "caption", "No local source folder found in runs/."));
+  }
+
+  const actions = element("div", "delete-actions");
+  const startButton = element("button", "button button-danger", "Delete run");
+  startButton.type = "button";
+  const confirmBox = element("div", "delete-confirm");
+  confirmBox.hidden = true;
+  const confirmPrompt = element("p", "caption");
+  const confirmActions = element("div", "delete-actions");
+  const confirmButton = element("button", "button button-danger", "Confirm delete");
+  confirmButton.type = "button";
+  const cancelButton = element("button", "button button-secondary", "Cancel");
+  cancelButton.type = "button";
+  confirmActions.append(confirmButton, cancelButton);
+  confirmBox.append(confirmPrompt, confirmActions);
+
+  const status = element("p", "caption review-status");
+  status.setAttribute("role", "status");
+
+  const updateConfirmPrompt = () => {
+    confirmPrompt.textContent = deleteLocalInput?.checked
+      ? "This will remove the run from the pending report and permanently delete its local folder in runs/."
+      : "This will remove the run and its reviews from the pending report archive. Its local folder in runs/ (if any) will be kept.";
+  };
+  if (deleteLocalInput) deleteLocalInput.addEventListener("change", updateConfirmPrompt);
+
+  startButton.addEventListener("click", () => {
+    updateConfirmPrompt();
+    status.textContent = "";
+    status.removeAttribute("data-error");
+    startButton.hidden = true;
+    confirmBox.hidden = false;
+    confirmButton.focus();
+  });
+
+  cancelButton.addEventListener("click", () => {
+    confirmBox.hidden = true;
+    startButton.hidden = false;
+    startButton.focus();
+  });
+
+  confirmButton.addEventListener("click", async () => {
+    confirmButton.disabled = true;
+    cancelButton.disabled = true;
+    if (deleteLocalInput) deleteLocalInput.disabled = true;
+    status.textContent = "Deleting run…";
+    status.removeAttribute("data-error");
+    try {
+      const response = await fetch(window.reportDeleteRunEndpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Review-Token": params.get("review_token") || "",
+        },
+        body: JSON.stringify({
+          run_id: run.id,
+          delete_local: Boolean(deleteLocalInput?.checked),
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not delete the run.");
+      selection.delete(run.id);
+      status.textContent = result.deleted_local
+        ? "Run and local source folder deleted. Returning to Explore…"
+        : "Run removed from report. Returning to Explore…";
+      setTimeout(() => {
+        location.assign(route({}));
+      }, 300);
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : "Could not delete the run.";
+      status.dataset.error = "true";
+      confirmButton.disabled = false;
+      cancelButton.disabled = false;
+      if (deleteLocalInput) deleteLocalInput.disabled = false;
+    }
+  });
+
+  actions.append(startButton);
+  form.append(actions, confirmBox, status);
+  container.append(form);
+  return container;
+}
+
 function showDetails(run) {
   view.append(link("Explore runs", route({})), element("h1", "detail-title", show(run.model)));
   view.append(element("p", "muted", `${show(run.agent)} · ${show(run.provider)} · ${promptLabel(run)}`));
@@ -433,6 +536,11 @@ function showDetails(run) {
   tracking.append(telemetry, memoryDetails(run), ratings);
   layout.append(overview, tracking);
   view.append(layout, artifacts);
+  if (window.reportDeleteRunEndpoint) {
+    const manage = element("section", "detail-block");
+    manage.append(element("h2", "", "Manage run"), deleteRunSection(run));
+    view.append(manage);
+  }
 
   const script = element("script");
   script.src = run.details_version ? `runs/${run.id}.js?v=${encodeURIComponent(run.details_version)}` : `runs/${run.id}.js`;
